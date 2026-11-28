@@ -101,61 +101,85 @@ float drift(float i, float k) {
     return mix(sec(f, k), sec(f + 1.0, k), smoothstep(0.0, 1.0, a - f));
 }
 
+// Roughness along a wall, -0.5 .. 0.5: smooth noise over x with bumps about
+// BUMP wide, drifting between sections like drift(). It's smooth in x (not a
+// fresh random value per vertex) so that vertices close together, as they
+// are near the face, get similar heights: independent values there made
+// needle-thin spikes.
+const float BUMP = 0.4;
+float bumps(float i, float k, float x) {
+    float a = x / BUMP;
+    float c = floor(a);
+    return mix(drift(i, k + c * 7.13), drift(i, k + (c + 1.0) * 7.13), smoothstep(0.0, 1.0, a - c)) - 0.5;
+}
+
 // One cliff's outline: a polyline from the water's edge outwards. Vertex j
 // sits at x = step * j^1.5 out from the ravine face (fine detail near the
 // face, broad shapes further out). Its height is the wall's overall shape
-// (env), plus drifting roughness and a little of each section's own.
-// b picks the side's random values. Returns the height at x; g is the slope.
-float vertexH(float i, float b, float j, float x, float T, float sc, float rise,
-              float pkH, float pkX, float pkW, float rough) {
-    if (j < 0.5) return -0.05;                           // at the water
-    float env = T * (1.0 - exp(-x / sc))                 // cliff (small sc) .. slope (large sc)
-              + rise * x                                 // climbing away from the ravine
-              + pkH * exp(-pow((x - pkX) / pkW, 2.0));   // a peak or a dip
-    float n = drift(i, b + 30.0 + j * 7.13) - 0.5;
-    float own = sec(i, b + 20.0 + j * 3.71) - 0.5;
-    return max(env + rough * n + 0.08 * own, 0.02);
-}
-float profile(float x, float i, float b, out float g) {
-    if (x < 0.0) {                                       // the ravine side of the face
-        g = 8.0;
-        return -0.05 + x * 8.0;
+// (env) plus roughness, sampled at the vertex, so the outline stays faceted.
+// Vertex 0 is at the water's edge, and negative ones drop steeply away on
+// the ravine side. grow (0 -> 1 in the intro) raises the wall out of the
+// water. The rest are the wall's shape values (see cliff()).
+vec2 vert(float j, float i, float b, float step, float T, float sc, float climb,
+          float pkH, float pkX, float pkW, float rough, float grow) {
+    vec2 v;
+    if (j < 0.5) {
+        v = vec2(j, -0.05 + 8.0 * j);
+    } else {
+        float x = step * pow(j, 1.5);
+        float env = T * (1.0 - exp(-x / sc))                 // cliff (small sc) .. slope (large sc)
+                  + climb * x                                // climbing away from the ravine
+                  + pkH * exp(-pow((x - pkX) / pkW, 2.0));   // a peak or a dip
+        v = vec2(x, max(env + rough * bumps(i, b + 30.0, x), 0.02));
     }
-    float T     = 0.45 + 1.9 * drift(i, b + 1.0);
-    float sc    = mix(0.02, 1.4, pow(drift(i, b + 2.0), 2.0));
-    float rise  = 0.3 * drift(i, b + 3.0) - 0.06;
-    float rough = 0.04 + 0.55 * pow(drift(i, b + 4.0), 1.5);
-    float step  = 0.05 + 0.3 * drift(i, b + 5.0);
-    float pkH   = (drift(i, b + 6.0) - 0.35) * 2.4;
-    float pkX   = 0.2 + 2.2 * drift(i, b + 7.0);
-    float pkW   = 0.15 + 0.9 * drift(i, b + 8.0);
+    v.y = v.y * grow - (1.0 - grow) * 0.3;
+    return v;
+}
 
-    float j0 = floor(pow(x / step, 1.0 / 1.5));
-    float x0 = step * pow(j0, 1.5);
-    float x1 = step * pow(j0 + 1.0, 1.5);
-    float h0 = vertexH(i, b, j0, x0, T, sc, rise, pkH, pkX, pkW, rough);
-    float h1 = vertexH(i, b, j0 + 1.0, x1, T, sc, rise, pkH, pkX, pkW, rough);
-    g = (h1 - h0) / (x1 - x0);
-    return mix(h0, h1, (x - x0) / (x1 - x0));
+// Distance from p to the segment a-b.
+float segDist(vec2 p, vec2 a, vec2 b) {
+    vec2 ab = b - a;
+    float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+    return length(p - a - ab * t);
 }
 
 // Triangle wave, -0.5 .. 0.5: piecewise linear, so the rock stays faceted.
 float tri(float x) { return abs(fract(x) - 0.5) * 2.0 - 0.5; }
 
 // One cliff wall. u: distance out from the ravine's centre line, y: height,
-// hw: half-width at the water, b: which side's random values, rise: 0 -> 1
-// as it grows out of the water in the intro. d: signed distance to the wall
+// hw: half-width at the water, b: which side's random values, grow: 0 -> 1
+// as it rises out of the water in the intro. d: signed distance to the wall
 // (world units), din: to a contour inset into it, for the ledge line.
-void cliff(float u, float y, float hw, float i, float b, float rise,
+//
+// The distance is to the actual segments around the point (the one under it
+// and its neighbours), not to the line through the segment under it: that
+// line runs on past the segment's ends, and at a sharp corner (a steep face
+// meeting a flat top) it drew a thin spike up out of the corner.
+void cliff(float u, float y, float hw, float i, float b, float grow,
            out float d, out float din) {
+    float T     = 0.45 + 1.9 * drift(i, b + 1.0);
+    float sc    = mix(0.02, 1.4, pow(drift(i, b + 2.0), 2.0));
+    float climb = 0.3 * drift(i, b + 3.0) - 0.06;
+    float rough = 0.04 + 0.55 * pow(drift(i, b + 4.0), 1.5);
+    float step  = 0.05 + 0.3 * drift(i, b + 5.0);
+    float pkH   = (drift(i, b + 6.0) - 0.35) * 2.4;
+    float pkX   = 0.2 + 2.2 * drift(i, b + 7.0);
+    float pkW   = 0.15 + 0.9 * drift(i, b + 8.0);
+
     // Kinks in the face: the outline shifts in and out with height.
     float ph = sec(i, b + 11.0) * 10.0;
     float jag = (0.03 + 0.12 * drift(i, b + 9.0)) * (tri(y * 2.1 + ph) + 0.5 * tri(y * 5.3 + ph * 1.7));
-    float g;
-    float h = profile(u - hw - jag, i, b, g);
-    h = h * rise - (1.0 - rise) * 0.3;
-    g *= rise;
-    d = (y - h) / sqrt(1.0 + g * g);
+    vec2 p = vec2(u - hw - jag, y);
+
+    float j = p.x < 0.0 ? -1.0 : floor(pow(p.x / step, 1.0 / 1.5));
+    vec2 v0 = vert(j - 1.0, i, b, step, T, sc, climb, pkH, pkX, pkW, rough, grow);
+    vec2 v1 = vert(j,       i, b, step, T, sc, climb, pkH, pkX, pkW, rough, grow);
+    vec2 v2 = vert(j + 1.0, i, b, step, T, sc, climb, pkH, pkX, pkW, rough, grow);
+    vec2 v3 = vert(j + 2.0, i, b, step, T, sc, climb, pkH, pkX, pkW, rough, grow);
+    float dist = min(segDist(p, v0, v1), min(segDist(p, v1, v2), segDist(p, v2, v3)));
+    // Inside the wall: below the outline's height at this x.
+    float h = mix(v1.y, v2.y, clamp((p.x - v1.x) / (v2.x - v1.x), 0.0, 1.0));
+    d = y < h ? -dist : dist;
     din = d + 0.08;
 }
 
