@@ -11,6 +11,7 @@ and needs no images.
 tides preview [scene]      # live preview window
 tides splash [scene]       # login splash, fades out on `tides done`
 tides background [scene]   # animated wallpaper
+tides screensaver [scene]  # full screen above windows; any input closes it
 tides done                 # fade out a running splash
 tides new <name>           # new scene from template/
 tides plasma [scene]       # package as a Plasma wallpaper (login screen)

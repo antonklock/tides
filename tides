@@ -4,6 +4,7 @@
 #   tides preview [scene]      live preview window (hot reload, R, [ ])
 #   tides splash [scene]       login splash; fades out on `tides done`
 #   tides background [scene]   animated wallpaper, stays up
+#   tides screensaver [scene]  full screen above windows; any input closes it
 #   tides done                 tell a running splash to fade out
 #   tides new <name>           new scene from template/
 #   tides plasma [scene]       package as a Plasma wallpaper (login screen)
@@ -19,6 +20,9 @@ DEFAULT_SCENE=planet-ring
 # A running splash's PID, so `tides done` reaches it and not a preview of the
 # same repo (every instance shares this folder, so qs can't tell them apart).
 SPLASH_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-splash.pid"
+# A running screensaver's PID, so a second one (hypridle and the keybind)
+# doesn't stack on top.
+SAVER_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-screensaver.pid"
 
 die() { echo "tides: $*" >&2; exit 1; }
 
@@ -45,6 +49,11 @@ run() {
     build_one "$scene" --if-stale
     # exec keeps this PID, so it's qs's PID too.
     [[ "$mode" == splash ]] && echo $$ > "$SPLASH_PID"
+    if [[ "$mode" == screensaver ]]; then
+        local pid; pid="$(cat "$SAVER_PID" 2>/dev/null || true)"
+        [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && exit 0
+        echo $$ > "$SAVER_PID"
+    fi
     TIDES_MODE="$mode" TIDES_SCENE="$scene" exec qs -p "$ROOT"
 }
 
@@ -52,7 +61,7 @@ cmd="${1:-help}"
 shift || true
 
 case "$cmd" in
-    preview|splash|background)
+    preview|splash|background|screensaver)
         run "$cmd" "$@"
         ;;
     done)
@@ -113,7 +122,7 @@ JSON
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
         ;;
     help|-h|--help)
-        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         die "unknown command '$cmd' (see: tides help)"

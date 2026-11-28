@@ -8,6 +8,9 @@
 // splash      full screen on every monitor, above the wallpaper and below
 //             windows. Fades out on `tides done` (or after 20 s).
 // background  like splash but stays up: an animated wallpaper.
+// screensaver full screen on every monitor, above windows. Fades in over the
+//             desktop; any key, click, scroll or mouse movement fades it out
+//             and quits.
 
 import QtQuick
 import Qt.labs.folderlistmodel
@@ -105,6 +108,79 @@ ShellRoot {
                         onRunningChanged: if (!running && root.leaving) Qt.quit()
                     }
                 }
+            }
+        }
+    }
+
+    // screensaver: one full-screen overlay per monitor that takes the
+    // keyboard, so the key that dismisses it doesn't reach the window below.
+    // Input is ignored for the first second: the layer opening under the
+    // pointer reports a hover, and a key may still be in flight.
+    Timer {
+        id: saverGrace
+        interval: 1000
+        running: root.mode === "screensaver"
+    }
+
+    Variants {
+        model: root.mode === "screensaver" ? Quickshell.screens : []
+
+        PanelWindow {
+            id: saver
+            required property var modelData
+            screen: modelData
+
+            anchors { top: true; bottom: true; left: true; right: true }
+            exclusionMode: ExclusionMode.Ignore
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.namespace: "tides-screensaver"
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+            color: "transparent"
+
+            function wake() {
+                if (!saverGrace.running) root.leaving = true;
+            }
+
+            // Fades in over the desktop, and out again on wake.
+            Item {
+                anchors.fill: parent
+                opacity: 0
+                Component.onCompleted: opacity = Qt.binding(() => root.leaving ? 0 : 1)
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: root.leaving ? 200 : 750
+                        easing.type: Easing.InOutQuad
+                        onRunningChanged: if (!running && root.leaving) Qt.quit()
+                    }
+                }
+
+                Rectangle { anchors.fill: parent; color: "black" }
+                SceneView {
+                    anchors.fill: parent
+                    name: root.scene
+                }
+            }
+
+            Item {
+                anchors.fill: parent
+                focus: true
+                Keys.onPressed: (event) => { event.accepted = true; saver.wake(); }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.AllButtons
+                cursorShape: Qt.BlankCursor
+                // Movement counts once the pointer has gone a few pixels from
+                // where it first showed up, so jitter doesn't wake it.
+                property point start: Qt.point(-1, -1)
+                onPositionChanged: (mouse) => {
+                    if (start.x < 0 || saverGrace.running) { start = Qt.point(mouse.x, mouse.y); return; }
+                    if (Math.abs(mouse.x - start.x) + Math.abs(mouse.y - start.y) > 6) saver.wake();
+                }
+                onPressed: saver.wake()
+                onWheel: saver.wake()
             }
         }
     }
