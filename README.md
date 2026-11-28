@@ -90,3 +90,4 @@ doesn't allow constant arrays. Write values out or use functions instead.
 | Scene         | Description                                                    |
 |---------------|----------------------------------------------------------------|
 | `planet-ring` | Outline planet with a randomly tilted ring over a liquid horizon, with reflected stars. |
+| `ravine`      | Slow flight down a snaking ravine standing in the same liquid: layered cliff sections whose shapes drift from cliffs to slopes, peaks and ledges. |
