@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# tides: procedural GPU scenes for the desktop, run with Quickshell.
+#
+#   tides preview [scene]      live preview window (hot reload, R, [ ])
+#   tides splash [scene]       login splash; fades out on `tides done`
+#   tides background [scene]   animated wallpaper, stays up
+#   tides done                 tell a running splash to fade out
+#   tides new <name>           new scene from template/
+#   tides build [scene]        compile shaders (all scenes if none given)
+#   tides list                 list scenes
+#
+# The default scene is planet-ring.
+set -euo pipefail
+
+ROOT="$(dirname "$(readlink -f "$0")")"
+QSB=/usr/lib/qt6/bin/qsb
+DEFAULT_SCENE=planet-ring
+# A running splash's PID, so `tides done` reaches it and not a preview of the
+# same repo (every instance shares this folder, so qs can't tell them apart).
+SPLASH_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-splash.pid"
+
+die() { echo "tides: $*" >&2; exit 1; }
+
+scene_dir() {
+    local dir="$ROOT/scenes/$1"
+    [[ -f "$dir/scene.frag" ]] || die "no scene '$1' (see: tides list)"
+    echo "$dir"
+}
+
+# Compile one scene's shader. With --if-stale, only when the .qsb is missing
+# or older than the source (used before a splash, so login stays fast).
+build_one() {
+    local dir; dir="$(scene_dir "$1")"
+    if [[ "${2:-}" == --if-stale && "$dir/scene.frag.qsb" -nt "$dir/scene.frag" ]]; then
+        return
+    fi
+    # Several GLSL targets: the GL driver picks the one it supports.
+    "$QSB" --glsl "100 es,120,150" --hlsl 50 --msl 12 \
+        -o "$dir/scene.frag.qsb" "$dir/scene.frag" >/dev/null
+}
+
+run() {
+    local mode="$1" scene="${2:-$DEFAULT_SCENE}"
+    build_one "$scene" --if-stale
+    # exec keeps this PID, so it's qs's PID too.
+    [[ "$mode" == splash ]] && echo $$ > "$SPLASH_PID"
+    TIDES_MODE="$mode" TIDES_SCENE="$scene" exec qs -p "$ROOT"
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+    preview|splash|background)
+        run "$cmd" "$@"
+        ;;
+    done)
+        pid="$(cat "$SPLASH_PID" 2>/dev/null || true)"
+        rm -f "$SPLASH_PID"
+        # Nothing to do if no splash is up (it may have timed out already).
+        [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || exit 0
+        qs ipc --pid "$pid" call tides done
+        ;;
+    build)
+        if [[ $# -gt 0 ]]; then
+            build_one "$1"
+        else
+            for dir in "$ROOT"/scenes/*/; do build_one "$(basename "$dir")"; done
+        fi
+        ;;
+    new)
+        name="${1:-}"
+        [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "usage: tides new <name> (lowercase, digits, dashes)"
+        [[ -e "$ROOT/scenes/$name" ]] && die "scene '$name' already exists"
+        mkdir -p "$ROOT/scenes/$name"
+        for f in Scene.qml scene.frag; do
+            sed "s/__NAME__/$name/g" "$ROOT/template/$f" > "$ROOT/scenes/$name/$f"
+        done
+        build_one "$name"
+        echo "created scenes/$name  (tides preview $name)"
+        ;;
+    list)
+        for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
+        ;;
+    help|-h|--help)
+        sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        die "unknown command '$cmd' (see: tides help)"
+        ;;
+esac

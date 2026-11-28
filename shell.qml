@@ -1,0 +1,220 @@
+// tides runner (Quickshell). Started by the `tides` script, which sets:
+//   TIDES_MODE   preview | splash | background
+//   TIDES_SCENE  folder name under scenes/
+//
+// preview     a normal window. Recompiles and reloads the scene's shader on
+//             save. Click or R: new random values + replay the intro.
+//             [ and ]: previous / next scene.
+// splash      full screen on every monitor, above the wallpaper and below
+//             windows. Fades out on `tides done` (or after 20 s).
+// background  like splash but stays, on the wallpaper layer.
+
+import QtQuick
+import Qt.labs.folderlistmodel
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+
+ShellRoot {
+    id: root
+
+    readonly property string mode: Quickshell.env("TIDES_MODE") || "preview"
+    property string scene: Quickshell.env("TIDES_SCENE") || "planet-ring"
+    property bool leaving: false
+
+    function sceneUrl(name) {
+        return Qt.resolvedUrl("scenes/" + name + "/Scene.qml");
+    }
+    function localPath(rel) {
+        return Qt.resolvedUrl(rel).toString().replace(/^file:\/\//, "");
+    }
+
+    // Loads scenes/<name>/Scene.qml and drives its shared uniforms: time,
+    // intro (the reveal, replayed on reroll) and revision (bumped after a
+    // recompile so Qt loads the new shader instead of its cached copy; a
+    // timestamp keeps it unique across QML reloads too).
+    component SceneView: Loader {
+        id: view
+        property string name
+        property real revision: Date.now()
+
+        source: root.sceneUrl(name)
+
+        function reroll() {
+            if (!item) return;
+            item.roll();
+            introAnim.restart();
+        }
+
+        onLoaded: {
+            item.revision = Qt.binding(() => view.revision);
+            reroll();
+        }
+
+        NumberAnimation {
+            target: view.item
+            property: "time"
+            from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
+            running: view.status === Loader.Ready
+        }
+        NumberAnimation {
+            id: introAnim
+            target: view.item
+            property: "intro"
+            from: 0; to: 1; duration: 2200; easing.type: Easing.OutCubic
+        }
+    }
+
+    IpcHandler {
+        target: "tides"
+        function done(): void { root.leaving = true; }
+    }
+
+    // Safety net: a splash never stays up if nobody says done.
+    Timer {
+        interval: 20000
+        running: root.mode === "splash"
+        onTriggered: root.leaving = true
+    }
+
+    // splash / background: one full-screen layer per monitor.
+    Variants {
+        model: root.mode === "preview" ? [] : Quickshell.screens
+
+        PanelWindow {
+            required property var modelData
+            screen: modelData
+
+            anchors { top: true; bottom: true; left: true; right: true }
+            exclusionMode: ExclusionMode.Ignore
+            WlrLayershell.layer: root.mode === "splash" ? WlrLayer.Bottom : WlrLayer.Background
+            WlrLayershell.namespace: "tides-" + root.mode
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            color: "black"
+
+            SceneView {
+                anchors.fill: parent
+                name: root.scene
+                opacity: root.leaving ? 0 : 1
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: 900
+                        easing.type: Easing.InOutQuad
+                        onRunningChanged: if (!running && root.leaving) Qt.quit()
+                    }
+                }
+            }
+        }
+    }
+
+    // preview: an ordinary window that tiles next to your terminal.
+    LazyLoader {
+        active: root.mode === "preview"
+
+        FloatingWindow {
+            id: win
+            title: "tides: " + root.scene
+            color: "black"
+            implicitWidth: 1280
+            implicitHeight: 720
+            onVisibleChanged: if (!visible) Qt.quit()
+
+            property string error: ""
+
+            // Step through the scenes/ folders in name order.
+            function step(delta) {
+                const n = scenes.count;
+                if (n === 0) return;
+                let i = 0;
+                for (let k = 0; k < n; k++)
+                    if (scenes.get(k, "fileName") === root.scene) i = k;
+                root.scene = scenes.get((i + delta + n) % n, "fileName");
+                win.error = "";
+                hint.flash();
+            }
+
+            FolderListModel {
+                id: scenes
+                folder: Qt.resolvedUrl("scenes")
+                showFiles: false
+                showDirs: true
+                sortField: FolderListModel.Name
+            }
+
+            // Recompile on save and swap the new shader in without reloading.
+            FileView {
+                path: root.localPath("scenes/" + root.scene + "/scene.frag")
+                watchChanges: true
+                onFileChanged: compile.running = true
+            }
+
+            Process {
+                id: compile
+                command: [root.localPath("tides"), "build", root.scene]
+                stderr: StdioCollector { id: compileErr }
+                onExited: (code) => {
+                    if (code === 0) {
+                        win.error = "";
+                        loader.revision = Date.now();
+                    } else {
+                        win.error = compileErr.text;
+                    }
+                }
+            }
+
+            SceneView {
+                id: loader
+                anchors.fill: parent
+                focus: true
+                name: root.scene
+
+                Keys.onPressed: (event) => {
+                    if (event.key === Qt.Key_R) loader.reroll();
+                    else if (event.key === Qt.Key_BracketRight) win.step(1);
+                    else if (event.key === Qt.Key_BracketLeft) win.step(-1);
+                    else return;
+                    event.accepted = true;
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: loader.reroll()
+            }
+
+            // Scene name and keys, shown for a few seconds after a switch.
+            Text {
+                id: hint
+                anchors { left: parent.left; bottom: parent.bottom; margins: 14 }
+                text: root.scene + "   ·   R new roll   ·   [ ] switch scene"
+                color: "#8a9199"
+                font.family: "monospace"
+                font.pixelSize: 12
+                opacity: 0
+
+                function flash() {
+                    fade.restart();
+                }
+
+                SequentialAnimation {
+                    id: fade
+                    running: true
+                    NumberAnimation { target: hint; property: "opacity"; to: 1; duration: 200 }
+                    PauseAnimation { duration: 2500 }
+                    NumberAnimation { target: hint; property: "opacity"; to: 0; duration: 800 }
+                }
+            }
+
+            // Compile errors, shown until the next good save.
+            Text {
+                visible: win.error !== ""
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
+                text: win.error
+                color: "#ff6b6b"
+                font.family: "monospace"
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+}
