@@ -1,5 +1,5 @@
 // tides runner (Quickshell). Started by the `tides` script, which sets:
-//   TIDES_MODE   preview | splash | background
+//   TIDES_MODE   preview | splash | background | greeter | greeter-preview
 //   TIDES_SCENE  folder name under scenes/
 //
 // preview     a normal window. Recompiles and reloads the scene's shader on
@@ -11,6 +11,8 @@
 // screensaver full screen on every monitor, above windows. Fades in over the
 //             desktop; any key, click, scroll or mouse movement fades it out
 //             and quits.
+// greeter     the greetd login screen (Greeter.qml), run inside cage.
+// greeter-preview  the login screen in a normal window, with pretend logins.
 
 import QtQuick
 import Qt.labs.folderlistmodel
@@ -25,47 +27,8 @@ ShellRoot {
     property string scene: Quickshell.env("TIDES_SCENE") || "planet-ring"
     property bool leaving: false
 
-    function sceneUrl(name) {
-        return Qt.resolvedUrl("scenes/" + name + "/Scene.qml");
-    }
     function localPath(rel) {
         return Qt.resolvedUrl(rel).toString().replace(/^file:\/\//, "");
-    }
-
-    // Loads scenes/<name>/Scene.qml and drives its shared uniforms: time,
-    // intro (the reveal, replayed on reroll) and revision (bumped after a
-    // recompile so Qt loads the new shader instead of its cached copy; a
-    // timestamp keeps it unique across QML reloads too).
-    component SceneView: Loader {
-        id: view
-        property string name
-        property real revision: Date.now()
-
-        source: root.sceneUrl(name)
-
-        function reroll() {
-            if (!item) return;
-            item.roll();
-            introAnim.restart();
-        }
-
-        onLoaded: {
-            item.revision = Qt.binding(() => view.revision);
-            reroll();
-        }
-
-        NumberAnimation {
-            target: view.item
-            property: "time"
-            from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
-            running: view.status === Loader.Ready
-        }
-        NumberAnimation {
-            id: introAnim
-            target: view.item
-            property: "intro"
-            from: 0; to: 1; duration: 2200; easing.type: Easing.OutCubic
-        }
     }
 
     IpcHandler {
@@ -82,7 +45,7 @@ ShellRoot {
 
     // splash / background: one full-screen layer per monitor.
     Variants {
-        model: root.mode === "preview" ? [] : Quickshell.screens
+        model: root.mode === "splash" || root.mode === "background" ? Quickshell.screens : []
 
         PanelWindow {
             required property var modelData
@@ -292,6 +255,26 @@ ShellRoot {
                 font.family: "monospace"
                 font.pixelSize: 13
                 wrapMode: Text.Wrap
+            }
+        }
+    }
+
+    // greeter / greeter-preview. Under greetd, cage shows the one window
+    // full screen; as a preview it's an ordinary window.
+    LazyLoader {
+        active: root.mode === "greeter" || root.mode === "greeter-preview"
+
+        FloatingWindow {
+            title: "tides: login"
+            color: "black"
+            implicitWidth: 1280
+            implicitHeight: 720
+            onVisibleChanged: if (!visible) Qt.quit()
+
+            Greeter {
+                anchors.fill: parent
+                scene: root.scene
+                fake: root.mode === "greeter-preview"
             }
         }
     }

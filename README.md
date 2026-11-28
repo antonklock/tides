@@ -13,6 +13,8 @@ tides splash [scene]       # login splash, fades out on `tides done`
 tides background [scene]   # animated wallpaper
 tides screensaver [scene]  # full screen above windows; any input closes it
 tides done                 # fade out a running splash
+tides greeter-preview      # the login screen in a window (pretend logins)
+sudo tides greeter-install # install the login screen for greetd
 tides new <name>           # new scene from template/
 tides plasma [scene]       # package as a Plasma wallpaper (login screen)
 tides build [scene]        # compile shaders (all if no scene given)
@@ -29,9 +31,46 @@ The default scene is `planet-ring`.
 - **Click** or **R**: new random values and replay the intro.
 - **[** and **]**: previous / next scene.
 
+### Login screen (greetd)
+
+`Greeter.qml` is a full login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/):
+a scene behind a Share Tech Mono clock and a gradient-outlined password field,
+colours from the theme's `theme.json`, no avatar, one user and one session
+(Hyprland). It runs inside [cage](https://github.com/cage-kiosk/cage), a
+compositor that shows one app full screen. Needs `greetd`, `cage` and
+`ttf-sharetech-mono-nerd`.
+
+`tides greeter-preview` shows it in a window: any password "logs in" (fades to
+black and back) except `wrong`, which shows the error state.
+
+`sudo tides greeter-install` copies the runner, scenes and current theme to
+`/usr/local/share/tides` (greetd's `greeter` user can't read home folders),
+writes `greeter.sh` and `session.sh` there, and points
+`/etc/greetd/config.toml` at it (the original is kept as `config.toml.orig`).
+Re-run it after changing the greeter or its scene. Then make greetd the login
+manager:
+
+```bash
+sudo systemctl disable plasmalogin   # or whichever is active
+sudo systemctl enable greetd
+```
+
+`--vt 2` installs it on VT 2 instead, to try it next to the current login
+manager (`sudo systemctl start greetd`, then Ctrl+Alt+F2).
+
+Notes:
+
+- greetd joins the session command's arguments with spaces and runs them
+  through `sh`, so the session is one plain path: `session.sh`, which clears
+  the console and starts Hyprland with its startup output discarded.
+- The greeter's own output goes to `/tmp/tides-greeter/greeter.log`, not the
+  console, which would otherwise flash between login and Hyprland.
+- Don't restart greetd while logged in through it: that ends the session.
+
 ### Login screen (Plasma Login Manager)
 
-The greeter can't run Quickshell, but it shows Plasma wallpaper plugins, so
+Before greetd, the Plasma Login Manager greeter showed the scene as a Plasma
+wallpaper plugin. It can't run Quickshell, but it shows Plasma wallpaper plugins, so
 `tides plasma <scene>` wraps a scene as one in `dist/plasma/tides.<scene>/`
 (`plasma/main.qml` is the wrapper). Install it system-wide, since the greeter
 runs as its own user, then pick it under System Settings → Login Screen
@@ -49,8 +88,9 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 
 ```
 tides            the command (symlink it into your PATH)
-shell.qml        runner: windows, modes, hot reload, keys; drives each
-                 scene's time, intro and shader reloads
+shell.qml        runner: windows, modes, hot reload, keys
+SceneView.qml    loads a scene and drives its time, intro and shader reloads
+Greeter.qml      the greetd login screen
 scenes/<name>/
   scene.frag     the shader
   Scene.qml      a ShaderEffect: the shared uniforms, the scene's own

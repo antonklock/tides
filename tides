@@ -6,6 +6,9 @@
 #   tides background [scene]   animated wallpaper, stays up
 #   tides screensaver [scene]  full screen above windows; any input closes it
 #   tides done                 tell a running splash to fade out
+#   tides greeter-preview      the login screen in a window (pretend logins)
+#   sudo tides greeter-install [--vt N]
+#                              install the login screen for greetd
 #   tides new <name>           new scene from template/
 #   tides plasma [scene]       package as a Plasma wallpaper (login screen)
 #   tides build [scene]        compile shaders (all scenes if none given)
@@ -44,9 +47,14 @@ build_one() {
         -o "$dir/scene.frag.qsb" "$dir/scene.frag" >/dev/null
 }
 
+# Where greeter-install puts the login screen: greetd's greeter user can't
+# read home folders.
+GREETER_DIR=/usr/local/share/tides
+
 run() {
     local mode="$1" scene="${2:-$DEFAULT_SCENE}"
-    build_one "$scene" --if-stale
+    # The installed greeter is read-only and ships compiled shaders.
+    [[ "$mode" == greeter ]] || build_one "$scene" --if-stale
     # exec keeps this PID, so it's qs's PID too.
     [[ "$mode" == splash ]] && echo $$ > "$SPLASH_PID"
     if [[ "$mode" == screensaver ]]; then
@@ -61,8 +69,71 @@ cmd="${1:-help}"
 shift || true
 
 case "$cmd" in
-    preview|splash|background|screensaver)
+    preview|splash|background|screensaver|greeter)
         run "$cmd" "$@"
+        ;;
+    greeter-preview)
+        run greeter-preview "$@"
+        ;;
+    greeter-install)
+        # Copies the runner, scenes (with compiled shaders) and the current
+        # theme to $GREETER_DIR, and points greetd at it. Run with sudo.
+        [[ $EUID -eq 0 ]] || die "run with sudo: sudo $ROOT/tides greeter-install"
+        vt=1
+        [[ "${1:-}" == --vt ]] && vt="${2:?--vt needs a number}"
+        user="${SUDO_USER:?run with sudo from your own account}"
+        home="$(getent passwd "$user" | cut -d: -f6)"
+        sudo -u "$user" "$ROOT/tides" build
+        rm -rf "$GREETER_DIR"
+        mkdir -p "$GREETER_DIR"
+        cp -a "$ROOT/tides" "$ROOT/shell.qml" "$ROOT/SceneView.qml" "$ROOT/Greeter.qml" \
+              "$ROOT/scenes" "$GREETER_DIR/"
+        cp -L "$home/.config/theme/theme.json" "$GREETER_DIR/theme.json"
+        cat > "$GREETER_DIR/greeter.sh" <<SH
+#!/bin/sh
+# Started by greetd (/etc/greetd/config.toml) as the greeter user.
+# Installed by tides greeter-install; edit the repo and reinstall instead.
+export TIDES_USER=$user
+export TIDES_THEME_JSON=$GREETER_DIR/theme.json
+export TIDES_SESSION=$GREETER_DIR/session.sh
+# The greeter user's home is / (not writable): keep Quickshell's and
+# fontconfig's files in a scratch folder.
+for d in cache state data config; do mkdir -p /tmp/tides-greeter/\$d; done
+export XDG_CACHE_HOME=/tmp/tides-greeter/cache
+export XDG_STATE_HOME=/tmp/tides-greeter/state
+export XDG_DATA_HOME=/tmp/tides-greeter/data
+export XDG_CONFIG_HOME=/tmp/tides-greeter/config
+# When the greeter exits, cage hands VT 1 back as text, and anything written
+# to it flashes up before Hyprland starts. Start from a blank console with no
+# cursor, and send the greeter's own output (Quickshell's coloured log lines)
+# to a file instead: /tmp/tides-greeter/greeter.log.
+printf '\\033[2J\\033[H\\033[?25l'
+# -s: allow switching VTs (Ctrl+Alt+F3 for a text login), -d: no decorations.
+exec cage -s -d -- $GREETER_DIR/tides greeter >/tmp/tides-greeter/greeter.log 2>&1
+SH
+        cat > "$GREETER_DIR/session.sh" <<'SH'
+#!/bin/sh
+# Started by greetd after a login on the tides greeter (see TIDES_SESSION in
+# greeter.sh). Until Hyprland takes the screen, its console (VT 1) shows
+# text: clear it, hide the cursor, and drop Hyprland's startup output (its
+# ASCII logo and debug lines). Hyprland writes its own log file anyway.
+printf '\033[2J\033[H\033[?25l'
+exec /usr/bin/start-hyprland >/dev/null 2>&1
+SH
+        chmod -R a+rX "$GREETER_DIR"
+        chmod 755 "$GREETER_DIR/greeter.sh" "$GREETER_DIR/session.sh"
+        conf=/etc/greetd/config.toml
+        [[ -f "$conf" && ! -f "$conf.orig" ]] && cp "$conf" "$conf.orig"
+        cat > "$conf" <<TOML
+# Written by tides greeter-install. The original is in config.toml.orig.
+[terminal]
+vt = $vt
+
+[default_session]
+command = "$GREETER_DIR/greeter.sh"
+user = "greeter"
+TOML
+        echo "installed to $GREETER_DIR, greetd on VT $vt ($conf)"
         ;;
     done)
         pid="$(cat "$SPLASH_PID" 2>/dev/null || true)"
@@ -122,7 +193,7 @@ JSON
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
         ;;
     help|-h|--help)
-        sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         die "unknown command '$cmd' (see: tides help)"
