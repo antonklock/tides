@@ -104,23 +104,54 @@ ShellRoot {
                 if (!saverGrace.running) root.leaving = true;
             }
 
-            // Fades in over the desktop, and out again on wake.
-            Item {
+            // In: black fades in over the desktop, then the scene plays its
+            // intro. Out (on wake): the intro plays backwards to black, then
+            // the black fades out. The scene is driven here rather than by
+            // SceneView, which starts the intro as soon as it loads.
+            Rectangle {
+                id: black
                 anchors.fill: parent
+                color: "black"
                 opacity: 0
-                Component.onCompleted: opacity = Qt.binding(() => root.leaving ? 0 : 1)
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: root.leaving ? 200 : 750
-                        easing.type: Easing.InOutQuad
-                        onRunningChanged: if (!running && root.leaving) Qt.quit()
-                    }
-                }
+            }
 
-                Rectangle { anchors.fill: parent; color: "black" }
-                SceneView {
-                    anchors.fill: parent
-                    name: root.scene
+            Loader {
+                id: scene
+                anchors.fill: parent
+                visible: false
+                source: Qt.resolvedUrl("scenes/" + root.scene + "/Scene.qml")
+                onLoaded: item.roll()
+            }
+
+            NumberAnimation {
+                id: sceneTime
+                target: scene.item
+                property: "time"
+                from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
+            }
+
+            SequentialAnimation {
+                id: enter
+                running: true
+                NumberAnimation { target: black; property: "opacity"; to: 1; duration: 750; easing.type: Easing.InOutQuad }
+                ScriptAction { script: { scene.visible = true; sceneTime.start(); } }
+                NumberAnimation { target: scene.item; property: "intro"; from: 0; to: 1; duration: 2200; easing.type: Easing.OutCubic }
+            }
+
+            SequentialAnimation {
+                id: leave
+                NumberAnimation { target: scene.item; property: "intro"; to: 0; duration: 700; easing.type: Easing.InQuad }
+                ScriptAction { script: scene.visible = false }
+                NumberAnimation { target: black; property: "opacity"; to: 0; duration: 200; easing.type: Easing.InOutQuad }
+                ScriptAction { script: Qt.quit() }
+            }
+
+            Connections {
+                target: root
+                function onLeavingChanged() {
+                    if (!root.leaving) return;
+                    enter.stop();
+                    leave.start();
                 }
             }
 
