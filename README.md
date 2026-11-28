@@ -13,6 +13,7 @@ tides splash [scene]       # login splash, fades out on `tides done`
 tides background [scene]   # animated wallpaper
 tides done                 # fade out a running splash
 tides new <name>           # new scene from template/
+tides plasma [scene]       # package as a Plasma wallpaper (login screen)
 tides build [scene]        # compile shaders (all if no scene given)
 tides list                 # list scenes
 ```
@@ -27,6 +28,22 @@ The default scene is `planet-ring`.
 - **Click** or **R**: new random values and replay the intro.
 - **[** and **]**: previous / next scene.
 
+### Login screen (Plasma Login Manager)
+
+The greeter can't run Quickshell, but it shows Plasma wallpaper plugins, so
+`tides plasma <scene>` wraps a scene as one in `dist/plasma/tides.<scene>/`
+(`plasma/main.qml` is the wrapper). Install it system-wide, since the greeter
+runs as its own user, then pick it under System Settings → Login Screen
+(`kcmshell6 kcm_plasmalogin`):
+
+```bash
+tides plasma planet-ring
+sudo rm -rf /usr/share/plasma/wallpapers/tides.planet-ring
+sudo cp -r dist/plasma/tides.planet-ring /usr/share/plasma/wallpapers/
+```
+
+Re-run these after changing the scene; the greeter only sees the installed copy.
+
 ## Layout
 
 ```
@@ -38,6 +55,7 @@ scenes/<name>/
   Scene.qml      a ShaderEffect: the shared uniforms, the scene's own
                  uniforms, and roll() for its random values
 template/        copied by `tides new`
+plasma/main.qml  Plasma wallpaper wrapper used by `tides plasma`
 ```
 
 ## Writing a scene

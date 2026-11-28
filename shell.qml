@@ -7,7 +7,7 @@
 //             [ and ]: previous / next scene.
 // splash      full screen on every monitor, above the wallpaper and below
 //             windows. Fades out on `tides done` (or after 20 s).
-// background  like splash but stays, on the wallpaper layer.
+// background  like splash but stays up: an animated wallpaper.
 
 import QtQuick
 import Qt.labs.folderlistmodel
@@ -87,7 +87,9 @@ ShellRoot {
 
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
-            WlrLayershell.layer: root.mode === "splash" ? WlrLayer.Bottom : WlrLayer.Background
+            // Bottom, not Background: the wallpaper tool (hyprpaper) also
+            // draws on Background and would cover the scene.
+            WlrLayershell.layer: WlrLayer.Bottom
             WlrLayershell.namespace: "tides-" + root.mode
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
             color: "black"

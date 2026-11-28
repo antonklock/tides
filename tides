@@ -6,6 +6,7 @@
 #   tides background [scene]   animated wallpaper, stays up
 #   tides done                 tell a running splash to fade out
 #   tides new <name>           new scene from template/
+#   tides plasma [scene]       package as a Plasma wallpaper (login screen)
 #   tides build [scene]        compile shaders (all scenes if none given)
 #   tides list                 list scenes
 #
@@ -78,6 +79,35 @@ case "$cmd" in
         done
         build_one "$name"
         echo "created scenes/$name  (tides preview $name)"
+        ;;
+    plasma)
+        # A Plasma wallpaper plugin (KPackage) in dist/plasma/tides.<scene>/,
+        # for the Plasma Login Manager greeter. Installing it system-wide
+        # needs root; the command prints how.
+        scene="${1:-$DEFAULT_SCENE}"
+        dir="$(scene_dir "$scene")"
+        build_one "$scene"
+        id="tides.$scene"
+        out="$ROOT/dist/plasma/$id"
+        rm -rf "$out"
+        mkdir -p "$out/contents/ui"
+        cp "$ROOT/plasma/main.qml" "$dir/Scene.qml" "$dir/scene.frag.qsb" "$out/contents/ui/"
+        cat > "$out/metadata.json" <<JSON
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Id": "$id",
+        "Name": "Tides: $scene",
+        "Description": "Animated tides scene ($scene)",
+        "Icon": "preferences-desktop-wallpaper",
+        "EnabledByDefault": true
+    }
+}
+JSON
+        echo "packaged $out"
+        echo "install for the login screen (needs root):"
+        echo "  sudo rm -rf /usr/share/plasma/wallpapers/$id"
+        echo "  sudo cp -r $out /usr/share/plasma/wallpapers/"
         ;;
     list)
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
