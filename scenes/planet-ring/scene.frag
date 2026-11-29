@@ -30,6 +30,11 @@ const float PLANET_R  = 0.5390625;  // planet radius; the ring and its lift are 
 const float PLANET_LIFT = 0.35;
 const vec2  PLANET_C  = vec2(0.0, HORIZON + PLANET_LIFT * PLANET_R);
 
+// Water: the eye's height above it (for the wave perspective), and how fast
+// the surface flows towards the viewer, in world units per second.
+const float EYE_H      = 0.30;
+const float WATER_FLOW = 0.2;
+
 // Ring: a circle around the planet seen at an angle, so an ellipse. Its tilt
 // (ringTilt, + = right side up) and how edge-on it is (ringFlat, lower = more
 // edge-on) are rolled per launch in shell.qml.
@@ -244,15 +249,23 @@ void main() {
     if (p.y >= HORIZON) {
         col = sky(p);
     } else {
+        // The waves live on the water surface (x, z, seen from EYE_H above
+        // it), the same as in ravine: larger up close, fading out towards the
+        // horizon rather than bunching into stripes, and flowing slowly
+        // towards the viewer as well as rolling on their own.
         float depth = HORIZON - p.y;
-        // Waves get larger further from the horizon (closer to the viewer).
-        float amp = 0.25 + depth * 3.0;
-        float dx = 0.0035 * amp * sin(depth * 160.0 / (0.15 + depth) - time * 1.3 + sin(p.x * 2.5 + time * 0.4) * 1.5);
-        float dy = 0.0025 * amp * sin(depth * 220.0 / (0.15 + depth) - time * 1.9 + p.x * 4.0);
+        float tw = EYE_H / max(depth, 1e-3);             // distance to the surface along the ray
+        float wx = p.x * tw;
+        float wz = tw + time * WATER_FLOW;
+        float calm = smoothstep(0.0, 0.06, depth);
+        float amp = 0.0045 * (0.25 + depth * 3.0) * calm;
+        float dx = amp * (sin(wz * 5.0 - time * 1.6 + sin(wx * 1.7 + time * 0.5) * 1.5)
+                        + 0.5 * sin(wz * 2.3 + wx * 3.1 - time * 1.1));
+        float dy = 0.7 * amp * sin(wz * 7.0 - time * 2.2 + wx * 2.0);
         vec2 q = vec2(p.x + dx, HORIZON + depth + dy);
         float fade = 0.55 * exp(-depth * 2.2);
-        // Faint dark ripple bands across the water.
-        float bands = 0.8 + 0.2 * sin(depth * 900.0 / (0.2 + depth) - time * 2.4);
+        // Faint dark ripple bands on the surface.
+        float bands = 0.8 + 0.2 * calm * sin(wz * 14.0 - time * 2.6 + sin(wx * 2.2) * 0.8);
         col = sky(q) * fade * bands;
     }
 
