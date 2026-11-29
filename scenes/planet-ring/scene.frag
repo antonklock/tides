@@ -1,8 +1,8 @@
 #version 440
 // planet-ring: a ringed planet over a liquid horizon, drawn as outlines in the
-// blue -> green accent gradient. Everything is procedural. Above the horizon is
-// static (apart from a faint star twinkle); below it, the scene is mirrored and
-// run through a wave distortion, and tiny satellites orbit the planet.
+// blue -> green accent gradient. Everything is procedural. Above the horizon,
+// tiny satellites orbit the planet and the stars twinkle and drift slowly
+// sideways; below it, the scene is mirrored and run through a wave distortion.
 // Random per launch: star layout and satellite orbits (seed), ring tilt and
 // ring flatness (rolled in Scene.qml).
 
@@ -57,7 +57,14 @@ float glow(float d, float k) {
     return exp(-abs(d) * k);
 }
 
+// The star field drifts sideways (left to right) at this many screen heights
+// per second, so over time different stars come into view: about 25 minutes
+// to cross a 16:9 screen. Wrapped so the cell lookup keeps its precision; the
+// field jumps once every couple of days.
+const float STAR_DRIFT = 0.0012;
+
 float stars(vec2 p) {
+    p.x -= mod(time * STAR_DRIFT, 200.0);
     float s = 0.0;
     const float CELL = 0.022;
     vec2 cell = floor(p / CELL);
@@ -177,7 +184,7 @@ vec2 satellite(vec2 m, float k) {
     return vec2(head, trail);
 }
 
-// The static sky: planet, ring and stars. Returns colour.
+// The sky: planet, ring, satellites and stars. Returns colour.
 vec3 sky(vec2 p) {
     vec3 col = vec3(0.0);
     vec2 m = p - PLANET_C;

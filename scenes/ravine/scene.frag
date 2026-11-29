@@ -57,7 +57,14 @@ float glow(float d, float k) {
     return exp(-abs(d) * k);
 }
 
+// The star field drifts sideways (left to right) at this many screen heights
+// per second, so over time different stars come into view: about 25 minutes
+// to cross a 16:9 screen. Wrapped so the cell lookup keeps its precision; the
+// field jumps once every couple of days. Same as planet-ring.
+const float STAR_DRIFT = 0.0012;
+
 float stars(vec2 p) {
+    p.x -= mod(time * STAR_DRIFT, 200.0);
     float s = 0.0;
     const float CELL = 0.022;
     vec2 cell = floor(p / CELL);
