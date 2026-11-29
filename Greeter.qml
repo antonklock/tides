@@ -139,7 +139,7 @@ Item {
 
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
-        y: parent.height * 0.12
+        y: parent.height * 0.36
         spacing: 6 * g.u
 
         // Clock text used as a mask over the gradient, like background-clip:
