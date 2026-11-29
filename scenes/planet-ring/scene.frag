@@ -2,8 +2,9 @@
 // planet-ring: a ringed planet over a liquid horizon, drawn as outlines in the
 // blue -> green accent gradient. Everything is procedural. Above the horizon is
 // static (apart from a faint star twinkle); below it, the scene is mirrored and
-// run through a wave distortion. Random per launch: star layout (seed), ring
-// tilt and ring flatness (rolled in Scene.qml).
+// run through a wave distortion, and tiny satellites orbit the planet.
+// Random per launch: star layout and satellite orbits (seed), ring tilt and
+// ring flatness (rolled in Scene.qml).
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -23,7 +24,7 @@ const vec3 BLUE  = vec3(0x26, 0xBB, 0xD9) / 255.0;
 const vec3 GREEN = vec3(0x29, 0xD3, 0x98) / 255.0;
 
 const float HORIZON = -0.14;  // y of the horizon (screen height = 1, centre = 0)
-const float PLANET_R  = 0.25;
+const float PLANET_R  = 0.5390625;  // planet radius; the ring and its lift are in planet radii
 // How far the planet's centre sits above the horizon, in planet radii
 // (0 = half set). Raised enough that the front of the ring crosses it in the sky.
 const float PLANET_LIFT = 0.35;
@@ -93,6 +94,89 @@ float ringEdge(float rho, float gl, float k) {
     return (rho - k) / gl;
 }
 
+// Distance from p to the segment a-b.
+float segDist(vec2 p, vec2 a, vec2 b) {
+    vec2 ab = b - a;
+    float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+    return length(p - a - ab * t);
+}
+
+// Satellites: SAT_COUNT of them, each on a circular orbit seen at an angle
+// (an ellipse like the ring) with its own random tilt, squash (ellipse
+// height / width), radius and direction. sin(th) < 0 is an orbit's near half (the lower half of the
+// ellipse, as for the ring); th = -pi/2 is the middle of it.
+//
+// Every orbit is built so the middle of its near half is over the visible
+// planet: within the disc (radius * squash < 1) and above the horizon (its
+// height there, -radius * squash * cos(tilt), stays above the horizon with
+// a margin). Each gets a random period within SAT_SPREAD of SAT_PERIOD.
+// Their first passes through that middle point are spread evenly, one every
+// SAT_PERIOD / SAT_COUNT seconds, and since each spends half its orbit on
+// the near side, two or more keep one there almost all the time. With
+// different speeds they slowly drift out of step, so the spread is kept
+// moderate.
+const int   SAT_COUNT  = 3;
+const float SAT_PERIOD = 180.0;  // average seconds per orbit
+const float SAT_SPREAD = 0.25;   // periods vary by up to +-25%
+const float SAT_TRAIL  = 12.0;   // trail segments
+const float PI = 3.14159265;
+
+float satHash(float k, float j) {
+    return hash21(vec2(k * 7.31 + 1.0, j * 3.17) + vec2(seed * 0.0131, seed * 0.0297));
+}
+
+// Orbit k: radius (planet radii), tilt, squash, direction (+1 / -1), period.
+void satOrbit(float k, out float a, out float tilt, out float squash, out float dir,
+              out float period) {
+    a = 1.08 + 0.17 * satHash(k, 1.0);                   // low orbit, inside the ring
+    tilt = (satHash(k, 2.0) * 2.0 - 1.0) * 75.0 * PI / 180.0;
+    // Keep the middle of the near half over the disc and above the horizon.
+    float maxFlat = min((PLANET_LIFT - 0.12) / (a * cos(tilt)), 0.9 / a);
+    squash = mix(0.05, maxFlat, satHash(k, 3.0));
+    dir = satHash(k, 4.0) < 0.5 ? -1.0 : 1.0;
+    period = SAT_PERIOD * (1.0 + SAT_SPREAD * (satHash(k, 5.0) * 2.0 - 1.0));
+}
+
+// Position at orbit angle th, relative to the planet centre, in planet radii.
+vec2 satPos(float a, float tilt, float squash, float th) {
+    vec2 r = a * vec2(cos(th), squash * sin(th));
+    float c = cos(tilt), s = sin(tilt);
+    return vec2(c * r.x - s * r.y, s * r.x + c * r.y);
+}
+
+// 0 where the planet hides it: on the far half, in front of the disc.
+float satShown(vec2 sp, float th) {
+    float onDisc = smoothstep(1.0 + px / PLANET_R, 1.0 - px / PLANET_R, length(sp));
+    return 1.0 - step(0.0, sin(th)) * onDisc;
+}
+
+// Satellite k at m (relative to the planet centre, in planet radii):
+// x = brightness of the head, y = of its fading trail.
+vec2 satellite(vec2 m, float k) {
+    float a, tilt, squash, dir, period;
+    satOrbit(k, a, tilt, squash, dir, period);
+    // When it first passes the middle of its near half: spread evenly over an
+    // average period, from a random start.
+    float tMid = (satHash(0.0, 9.0) + k / float(SAT_COUNT)) * SAT_PERIOD;
+    float th = -0.5 * PI + dir * 2.0 * PI * (time - tMid) / period;
+    vec2 sp = satPos(a, tilt, squash, th);
+    if (length(m - sp) > 0.4) return vec2(0.0);
+    float d = length(m - sp) * PLANET_R / px;                // pixels
+    float head = (smoothstep(1.9, 0.7, d) + 0.3 * exp(-d * 0.35)) * satShown(sp, th);
+    float trail = 0.0;
+    float back = -dir * 0.012;                               // trail step, radians
+    vec2 prev = sp;
+    for (float j = 1.0; j <= SAT_TRAIL; j += 1.0) {
+        float tj = th + back * j;
+        vec2 q = satPos(a, tilt, squash, tj);
+        float dd = segDist(m, prev, q) * PLANET_R / px;
+        float f = 1.0 - j / (SAT_TRAIL + 1.0);
+        trail = max(trail, 0.345 * f * f * smoothstep(1.0, 0.0, dd) * satShown(q, tj));
+        prev = q;
+    }
+    return vec2(head, trail);
+}
+
 // The static sky: planet, ring and stars. Returns colour.
 vec3 sky(vec2 p) {
     vec3 col = vec3(0.0);
@@ -125,6 +209,16 @@ vec3 sky(vec2 p) {
     float fill = inBand ? 0.035 : 0.0;
     float rglow = 0.06 * (glow(ringEdge(rho, gl, RING_IN), 160.0) + glow(ringEdge(rho, gl, RING_OUT), 160.0));
     col += rc * (lines + fill + rglow) * depth * aRing * (1.0 - planetCover);
+
+    // Satellites. Their orbits are inside the ring, so the front of the ring
+    // hides them (as it hides the planet) and they pass over the back of it.
+    // Bright heads; trails in the gradient, blue on the left of the planet to
+    // green on the right.
+    vec3 tc = grad(0.5 + m.x / PLANET_R / 2.5);
+    for (int k = 0; k < SAT_COUNT; k++) {
+        vec2 sat = satellite(m / PLANET_R, float(k)) * aRing * (1.0 - frontCover);
+        col += vec3(0.85, 0.97, 1.0) * sat.x + tc * sat.y;
+    }
 
     // Stars only in open sky: not on the planet or the ring.
     if (dm > 0.0 && !inBand) {
