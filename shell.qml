@@ -92,21 +92,14 @@ ShellRoot {
         }
     }
 
-    // screensaver: one full-screen overlay per monitor that takes the
-    // keyboard, so the key that dismisses it doesn't reach the window below.
-    // Input is ignored for the first second: the layer opening under the
-    // pointer reports a hover, and a key may still be in flight.
-    Timer {
-        id: saverGrace
-        interval: 1000
-        running: root.mode === "screensaver"
-    }
-
+    // screensaver: one full-screen overlay per monitor (Saver.qml) that takes
+    // the keyboard, so the key that dismisses it doesn't reach the window
+    // below. Input on any monitor wakes them all; the last one gone quits.
     Variants {
         model: root.mode === "screensaver" ? Quickshell.screens : []
 
         PanelWindow {
-            id: saver
+            id: saverWindow
             required property var modelData
             screen: modelData
 
@@ -117,81 +110,21 @@ ShellRoot {
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
             color: "transparent"
 
-            function wake() {
-                if (!saverGrace.running) root.leaving = true;
-            }
-
-            // In: black fades in over the desktop, then the scene plays its
-            // intro. Out (on wake): the intro plays backwards to black, then
-            // the black fades out. The scene is driven here rather than by
-            // SceneView, which starts the intro as soon as it loads.
-            Rectangle {
-                id: black
+            Saver {
+                id: saver
                 anchors.fill: parent
-                color: "black"
-                opacity: 0
-            }
-
-            Loader {
-                id: scene
-                anchors.fill: parent
-                visible: false
-                source: Qt.resolvedUrl("scenes/" + root.scene + "/Scene.qml")
-                onLoaded: { item.roll(); root.saverItem = item; }
-            }
-
-            NumberAnimation {
-                id: sceneTime
-                target: scene.item
-                property: "time"
-                from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
-            }
-
-            SequentialAnimation {
-                id: enter
-                running: true
-                NumberAnimation { target: black; property: "opacity"; to: 1; duration: 750; easing.type: Easing.InOutQuad }
-                ScriptAction { script: { scene.visible = true; sceneTime.start(); } }
-                NumberAnimation { target: scene.item; property: "intro"; from: 0; to: 1; duration: 2200; easing.type: Easing.OutCubic }
-            }
-
-            SequentialAnimation {
-                id: leave
-                NumberAnimation { target: scene.item; property: "intro"; to: 0; duration: 700; easing.type: Easing.InQuad }
-                ScriptAction { script: scene.visible = false }
-                NumberAnimation { target: black; property: "opacity"; to: 0; duration: 200; easing.type: Easing.InOutQuad }
-                ScriptAction { script: Qt.quit() }
+                scene: root.scene
+                Component.onCompleted: { enter(); root.saverItem = item; }
+                onItemChanged: root.saverItem = item
+                onWakeRequested: root.leaving = true
+                onGone: Qt.quit()
             }
 
             Connections {
                 target: root
                 function onLeavingChanged() {
-                    if (!root.leaving) return;
-                    enter.stop();
-                    leave.start();
+                    if (root.leaving) saver.leave();
                 }
-            }
-
-            Item {
-                anchors.fill: parent
-                focus: true
-                Keys.onPressed: (event) => { event.accepted = true; saver.wake(); }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                acceptedButtons: Qt.AllButtons
-                cursorShape: Qt.BlankCursor
-                // Movement counts once the pointer has gone a few pixels from
-                // where it first showed up, so jitter doesn't wake it.
-                property point start: Qt.point(-1, -1)
-                onPositionChanged: (mouse) => {
-                    if (start.x < 0 || saverGrace.running) { start = Qt.point(mouse.x, mouse.y); return; }
-                    if (Math.abs(mouse.x - start.x) + Math.abs(mouse.y - start.y) > 6) saver.wake();
-                }
-                onPressed: saver.wake()
-                onWheel: saver.wake()
             }
         }
     }
@@ -323,6 +256,7 @@ ShellRoot {
                 anchors.fill: parent
                 scene: root.scene
                 auth: root.mode === "greeter-preview" ? "fake" : "greetd"
+                saverScene: Quickshell.env("TIDES_SAVER_SCENE") || "ravine"
             }
         }
     }

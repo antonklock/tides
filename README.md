@@ -45,6 +45,15 @@ compositor that shows one app full screen. Needs `greetd`, `cage` and
 `tides greeter-preview` shows it in a window: any password "logs in" (fades to
 black and back) except `wrong`, which shows the error state.
 
+After 150 seconds without input (as hypridle on the desktop) the login screen
+clears the password field and plays the screensaver, the `ravine` scene, until
+a key or the mouse wakes it. `TIDES_SAVER_AFTER` (seconds, `0` turns it off) and
+`TIDES_SAVER_SCENE` change that; try `TIDES_SAVER_AFTER=5 tides greeter-preview`.
+After 10 minutes the screensaver (here and on the desktop) fades to plain black
+and stops drawing; `TIDES_SAVER_DARK` sets the seconds (`0` keeps it playing).
+The mouse cursor stays hidden until the mouse moves, and while the screensaver
+plays.
+
 `sudo tides greeter-install` copies the runner, scenes and current theme to
 `/usr/local/share/tides` (greetd's `greeter` user can't read home folders),
 writes `greeter.sh` and `session.sh` there, and points
@@ -114,6 +123,7 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 tides            the command (symlink it into your PATH)
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
+Saver.qml        the screensaver: fade to black, scene, wake on input
 Greeter.qml      the greetd login screen
 scenes/<name>/
   scene.frag     the shader

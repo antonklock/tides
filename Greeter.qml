@@ -10,11 +10,14 @@
 //   fake    previews (tides greeter-preview, lock-preview). Any password
 //           works except "wrong", and success just resets after a moment.
 //
-// The lock screen also has a screensaver state (idle): the saver scene plays
-// full screen with no clock or field, and any key, click or mouse movement
-// fades it out to the normal screen. It starts that way when the lock takes
-// over from a running screensaver, and goes back to it when the screensaver
-// is started while locked (see goIdle()).
+// Screensaver state (idle): the saver scene plays full screen with no clock or
+// field, and any key, click or mouse movement fades it out to the normal
+// screen. It comes on after TIDES_SAVER_AFTER seconds without input (default
+// 150, as hypridle; 0 turns it off), clearing the field. The lock screen also
+// starts that way when it takes over from a running screensaver, and goes back
+// to it when the screensaver is started while locked (see goIdle()). After
+// TIDES_SAVER_DARK seconds in it (default 600; 0 keeps it playing) the scene
+// fades to plain black and stops drawing.
 
 import QtQuick
 import Qt5Compat.GraphicalEffects
@@ -32,12 +35,21 @@ Item {
     readonly property bool fake: auth === "fake"
     readonly property bool pamAuth: auth === "pam"
 
-    // Screensaver state (lock screen only). saverScene "" turns it off; the
-    // seed and time continue a scene another process was showing.
+    // Screensaver state. saverScene "" turns it off; the seed and time
+    // continue a scene another process was showing.
     property bool idle: false
+    property bool dark: false
     property string saverScene: ""
     property real saverSeed: -1
     property real saverTime: 0
+    readonly property int saverAfter: {
+        const v = parseInt(Quickshell.env("TIDES_SAVER_AFTER"));
+        return isNaN(v) ? 150 : v;
+    }
+    readonly property int darkAfter: {
+        const v = parseInt(Quickshell.env("TIDES_SAVER_DARK"));
+        return isNaN(v) ? 600 : v;
+    }
 
     signal unlocked()
 
@@ -46,12 +58,15 @@ Item {
         field.text = "";
         failed = false;
         message = "";
+        dark = false;
         idle = true;
     }
     function wake() {
         if (!idle) return;
         idle = false;
+        dark = false;
         field.forceActiveFocus();
+        poke();
     }
     // What to start after login. greetd joins these arguments with spaces and
     // runs them through sh, so keep it to one plain path: greeter-install
@@ -187,6 +202,8 @@ Item {
     SceneView {
         anchors.fill: parent
         name: g.scene
+        // Hidden while the screensaver covers it, so it doesn't draw unseen.
+        visible: !(g.idle && (g.dark || saverView.opacity >= 1))
     }
 
     // Screensaver state: the saver scene over the normal one. Hidden once
@@ -199,9 +216,9 @@ Item {
         seed: g.saverSeed
         startTime: g.saverTime
         playIntro: g.saverSeed < 0
-        opacity: g.idle ? 1 : 0
+        opacity: g.idle && !g.dark ? 1 : 0
         visible: opacity > 0
-        Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
+        Behavior on opacity { NumberAnimation { duration: g.dark ? 4000 : 700; easing.type: Easing.InOutQuad } }
     }
 
     property date now: new Date()
@@ -333,6 +350,7 @@ Item {
                     focus: !g.idle
                     enabled: !g.busy && !g.launching
                     onAccepted: g.submit()
+                    Keys.onPressed: (event) => { g.poke(); event.accepted = false; }
                     onTextChanged: if (text !== "") g.failed = false
 
                     // Cursor: a thin bar in the theme gradient, blue at the top to
@@ -454,6 +472,43 @@ Item {
         onWheel: g.wake()
     }
     onIdleChanged: if (idle) idleKeys.forceActiveFocus()
+
+    // Long screensaver: fade to plain black.
+    Timer {
+        interval: g.darkAfter * 1000
+        running: g.idle && !g.dark && g.darkAfter > 0
+        onTriggered: g.dark = true
+    }
+
+    // ---------------------------------------------------------------- idle
+    // Any movement, scroll or key on the login screen restarts the countdown
+    // to the screensaver state.
+    function poke() {
+        if (!g.idle && g.saverAfter > 0) idleTimer.restart();
+    }
+
+    Timer {
+        id: idleTimer
+        interval: g.saverAfter * 1000
+        Component.onCompleted: if (g.saverAfter > 0 && !g.idle) start()
+        onTriggered: {
+            if (g.busy || g.launching) {
+                restart();
+                return;
+            }
+            g.goIdle();
+        }
+    }
+
+    HoverHandler {
+        id: anyHover
+    }
+    readonly property point pointer: anyHover.point.position
+    onPointerChanged: poke()
+
+    WheelHandler {
+        onWheel: g.poke()
+    }
 
     // ---------------------------------------------------------------- launch
     // Fade to black, then hand over to the session. The session's own tides

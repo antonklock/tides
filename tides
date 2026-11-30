@@ -38,6 +38,16 @@ LOCK_READY="${XDG_RUNTIME_DIR:-/tmp}/tides-lock.ready"
 
 die() { echo "tides: $*" >&2; exit 1; }
 
+# An Xcursor file holding one fully transparent 1x1 image (nominal size 24).
+blank_cursor() {
+    local n
+    le32() { for n; do printf "\\x$(printf %02x $((n & 255)))\\x$(printf %02x $((n >> 8 & 255)))\\x$(printf %02x $((n >> 16 & 255)))\\x$(printf %02x $((n >> 24 & 255)))"; done; }
+    printf 'Xcur'
+    le32 16 0x10000 1                     # header size, version, entries
+    le32 0xfffd0002 24 28                 # entry: image, size 24, at byte 28
+    le32 36 0xfffd0002 24 1 1 1 0 0 0 0   # image: 1x1, hotspot 0,0, one clear pixel
+}
+
 scene_dir() {
     local dir="$ROOT/scenes/$1"
     [[ -f "$dir/scene.frag" ]] || die "no scene '$1' (see: tides list)"
@@ -156,9 +166,18 @@ case "$cmd" in
         sudo -u "$user" "$ROOT/tides" build
         rm -rf "$GREETER_DIR"
         mkdir -p "$GREETER_DIR"
-        cp -a "$ROOT/tides" "$ROOT/shell.qml" "$ROOT/SceneView.qml" "$ROOT/Greeter.qml" \
+        cp -a "$ROOT/tides" "$ROOT/shell.qml" "$ROOT/SceneView.qml" "$ROOT/Saver.qml" "$ROOT/Greeter.qml" \
               "$ROOT/scenes" "$GREETER_DIR/"
         cp -L "$home/.config/theme/theme.json" "$GREETER_DIR/theme.json"
+        # Cage draws its own cursor until the greeter has pointer focus, which
+        # only comes with the first mouse move, so on a login screen nobody
+        # has touched the mouse on it sits in the middle, over the screensaver
+        # too. Cage takes its cursor from the theme named "default" (it
+        # ignores XCURSOR_THEME): greeter.sh puts an invisible one first on
+        # cage's XCURSOR_PATH. The greeter itself keeps the normal cursors.
+        mkdir -p "$GREETER_DIR/cursors/default/cursors"
+        blank_cursor > "$GREETER_DIR/cursors/default/cursors/default"
+        ln -s default "$GREETER_DIR/cursors/default/cursors/left_ptr"
         cat > "$GREETER_DIR/greeter.sh" <<SH
 #!/bin/sh
 # Started by greetd (/etc/greetd/config.toml) as the greeter user.
@@ -178,8 +197,10 @@ export XDG_CONFIG_HOME=/tmp/tides-greeter/config
 # cursor, and send the greeter's own output (Quickshell's coloured log lines)
 # to a file instead: /tmp/tides-greeter/greeter.log.
 printf '\\033[2J\\033[H\\033[?25l'
+# Cage, not the greeter, gets the invisible cursor theme (see greeter-install).
 # -s: allow switching VTs (Ctrl+Alt+F3 for a text login), -d: no decorations.
-exec cage -s -d -- $GREETER_DIR/tides greeter >/tmp/tides-greeter/greeter.log 2>&1
+XCURSOR_PATH=$GREETER_DIR/cursors:/usr/share/icons:/usr/share/pixmaps exec cage -s -d -- \\
+    env -u XCURSOR_PATH $GREETER_DIR/tides greeter >/tmp/tides-greeter/greeter.log 2>&1
 SH
         cat > "$GREETER_DIR/session.sh" <<'SH'
 #!/bin/sh
