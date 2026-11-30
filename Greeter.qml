@@ -15,9 +15,9 @@
 // screen. It comes on after TIDES_SAVER_AFTER seconds without input (default
 // 150, as hypridle; 0 turns it off), clearing the field. The lock screen also
 // starts that way when it takes over from a running screensaver, and goes back
-// to it when the screensaver is started while locked (see goIdle()). After
-// TIDES_SAVER_DARK seconds in it (default 600; 0 keeps it playing) the scene
-// fades to plain black and stops drawing.
+// to it when the screensaver is started while locked (see goIdle()). With
+// TIDES_SAVER_DARK set to some seconds, the scene fades to plain black after
+// that long in it and stops drawing; by default it keeps playing.
 
 import QtQuick
 import Qt5Compat.GraphicalEffects
@@ -48,7 +48,7 @@ Item {
     }
     readonly property int darkAfter: {
         const v = parseInt(Quickshell.env("TIDES_SAVER_DARK"));
-        return isNaN(v) ? 600 : v;
+        return isNaN(v) ? 0 : v;
     }
 
     signal unlocked()

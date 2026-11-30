@@ -49,8 +49,9 @@ After 150 seconds without input (as hypridle on the desktop) the login screen
 clears the password field and plays the screensaver, the `ravine` scene, until
 a key or the mouse wakes it. `TIDES_SAVER_AFTER` (seconds, `0` turns it off) and
 `TIDES_SAVER_SCENE` change that; try `TIDES_SAVER_AFTER=5 tides greeter-preview`.
-After 10 minutes the screensaver (here and on the desktop) fades to plain black
-and stops drawing; `TIDES_SAVER_DARK` sets the seconds (`0` keeps it playing).
+The screensaver (here and on the desktop) plays until something wakes it; with
+`TIDES_SAVER_DARK` set to some seconds it fades to plain black after that long
+and stops drawing.
 The mouse cursor stays hidden until the mouse moves, and while the screensaver
 plays.
 

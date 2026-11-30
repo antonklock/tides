@@ -9,8 +9,9 @@
 // owner then calls leave(), and `gone` fires once it's gone. The key that
 // wakes it is swallowed, so it doesn't reach whatever is below.
 //
-// After TIDES_SAVER_DARK seconds (default 600; 0 keeps it playing) the scene
-// fades out to plain black and stops drawing, until something wakes it.
+// It plays until something wakes it (on the desktop hypridle turns the monitor
+// off meanwhile). With TIDES_SAVER_DARK set to some seconds, the scene fades
+// out to plain black after that long and stops drawing.
 
 import QtQuick
 import Quickshell
@@ -26,7 +27,7 @@ Item {
     readonly property bool covering: shown && black.opacity >= 1
     readonly property int darkAfter: {
         const v = parseInt(Quickshell.env("TIDES_SAVER_DARK"));
-        return isNaN(v) ? 600 : v;
+        return isNaN(v) ? 0 : v;
     }
 
     signal wakeRequested
