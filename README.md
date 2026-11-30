@@ -14,6 +14,8 @@ tides background [scene]   # animated wallpaper
 tides screensaver [scene]  # full screen above windows; any input closes it
 tides done                 # fade out a running splash
 tides greeter-preview      # the login screen in a window (pretend logins)
+tides lock [scene] [saver] # lock the session with the login screen
+tides lock-preview [scene] [saver]  # the lock screen in a window
 sudo tides greeter-install # install the login screen for greetd
 tides new <name>           # new scene from template/
 tides plasma [scene]       # package as a Plasma wallpaper (login screen)
@@ -66,6 +68,28 @@ Notes:
 - The greeter's own output goes to `/tmp/tides-greeter/greeter.log`, not the
   console, which would otherwise flash between login and Hyprland.
 - Don't restart greetd while logged in through it: that ends the session.
+
+### Lock screen
+
+`tides lock` puts the login screen (`Greeter.qml`) on a Wayland session lock
+and checks the password with PAM (`/etc/pam.d/hyprlock`). Point your idle
+daemon and lock key at it instead of hyprlock.
+
+It has a screensaver state that plays `saver` full screen with no clock or
+field; any key, click or mouse movement fades back to the normal screen.
+
+- If `tides screensaver` is up when the session locks, the lock screen starts
+  in that state and carries on with the screensaver's scene, random values
+  and time (read over IPC), then closes it.
+- `tides screensaver` while locked switches the lock screen to that state,
+  since a screensaver couldn't be seen under the lock.
+- A second `tides lock` does nothing.
+- If the lock isn't confirmed within 5 s, or Quickshell exits with an error
+  while locked, it falls back to `hyprlock`. For hyprlock to take over from a
+  crashed lock, set Hyprland's `misc:allow_session_lock_restore`.
+
+`tides lock-preview planet-ring ravine` shows it in a window, with pretend
+unlocks as in the greeter preview.
 
 ### Login screen (Plasma Login Manager)
 

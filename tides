@@ -7,6 +7,10 @@
 #   tides screensaver [scene]  full screen above windows; any input closes it
 #   tides done                 tell a running splash to fade out
 #   tides greeter-preview      the login screen in a window (pretend logins)
+#   tides lock [scene] [saver] lock the session with the login screen; saver
+#                              is the scene for its screensaver state
+#   tides lock-preview [scene] [saver]
+#                              the lock screen in a window (pretend unlocks)
 #   sudo tides greeter-install [--vt N]
 #                              install the login screen for greetd
 #   tides new <name>           new scene from template/
@@ -26,6 +30,11 @@ SPLASH_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-splash.pid"
 # A running screensaver's PID, so a second one (hypridle and the keybind)
 # doesn't stack on top.
 SAVER_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-screensaver.pid"
+# A running lock screen's PID: a second lock does nothing, and a screensaver
+# started while locked switches the lock screen to its screensaver state.
+LOCK_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-lock.pid"
+# Touched by the lock screen once the compositor confirms the lock.
+LOCK_READY="${XDG_RUNTIME_DIR:-/tmp}/tides-lock.ready"
 
 die() { echo "tides: $*" >&2; exit 1; }
 
@@ -60,6 +69,13 @@ run() {
     if [[ "$mode" == screensaver ]]; then
         local pid; pid="$(cat "$SAVER_PID" 2>/dev/null || true)"
         [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && exit 0
+        # Locked: the screensaver couldn't be seen under the lock, so the
+        # lock screen shows its own screensaver state instead.
+        pid="$(cat "$LOCK_PID" 2>/dev/null || true)"
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            qs ipc --pid "$pid" call tides saver >/dev/null 2>&1 || true
+            exit 0
+        fi
         echo $$ > "$SAVER_PID"
     fi
     TIDES_MODE="$mode" TIDES_SCENE="$scene" exec qs -p "$ROOT"
@@ -74,6 +90,60 @@ case "$cmd" in
         ;;
     greeter-preview)
         run greeter-preview "$@"
+        ;;
+    lock-preview)
+        scene="${1:-$DEFAULT_SCENE}"
+        build_one "$scene" --if-stale
+        [[ -n "${2:-}" ]] && build_one "$2" --if-stale
+        TIDES_SAVER_SCENE="${2:-}" TIDES_LOCK_IDLE="${TIDES_LOCK_IDLE:-}" run lock-preview "$scene"
+        ;;
+    lock)
+        scene="${1:-$DEFAULT_SCENE}"
+        saver="${2:-$scene}"
+        pid="$(cat "$LOCK_PID" 2>/dev/null || true)"
+        [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && exit 0
+        pidof -q hyprlock && exit 0
+        build_one "$scene" --if-stale
+        build_one "$saver" --if-stale
+        echo $$ > "$LOCK_PID"
+        rm -f "$LOCK_READY"
+        # If the screensaver is up, start in the screensaver state, carrying
+        # on with its scene, random values and time so there's no jump.
+        unset TIDES_LOCK_IDLE TIDES_SAVER_PID TIDES_SAVER_SEED TIDES_SAVER_TIME
+        spid="$(cat "$SAVER_PID" 2>/dev/null || true)"
+        if [[ -n "$spid" ]] && kill -0 "$spid" 2>/dev/null; then
+            read -r sscene sseed stime < <(qs ipc --pid "$spid" call tides state 2>/dev/null || true) || true
+            if [[ -n "${stime:-}" ]]; then
+                saver="$sscene"
+                export TIDES_LOCK_IDLE=1 TIDES_SAVER_PID="$spid" \
+                       TIDES_SAVER_SEED="$sseed" TIDES_SAVER_TIME="$stime"
+            fi
+        fi
+        export TIDES_MODE=lock TIDES_SCENE="$scene" TIDES_SAVER_SCENE="$saver" \
+               TIDES_USER="$USER" TIDES_LOCK_READY="$LOCK_READY"
+        qs -p "$ROOT" &
+        qpid=$!
+        # Fall back to hyprlock if the lock isn't up within 5 s (a QML error
+        # leaves qs running without locking) or qs dies while locked. Hyprland
+        # needs misc:allow_session_lock_restore for hyprlock to take over.
+        for _ in $(seq 50); do
+            [[ -e "$LOCK_READY" ]] && break
+            kill -0 "$qpid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if [[ ! -e "$LOCK_READY" ]]; then
+            kill "$qpid" 2>/dev/null || true
+            rm -f "$LOCK_PID"
+            echo "tides: lock screen didn't come up; using hyprlock" >&2
+            exec hyprlock
+        fi
+        code=0
+        wait "$qpid" || code=$?
+        rm -f "$LOCK_PID" "$LOCK_READY"
+        if [[ $code -ne 0 ]]; then
+            echo "tides: lock screen exited with $code; using hyprlock" >&2
+            exec hyprlock
+        fi
         ;;
     greeter-install)
         # Copies the runner, scenes (with compiled shaders) and the current
@@ -193,7 +263,7 @@ JSON
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
         ;;
     help|-h|--help)
-        sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         die "unknown command '$cmd' (see: tides help)"

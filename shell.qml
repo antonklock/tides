@@ -13,6 +13,11 @@
 //             and quits.
 // greeter     the greetd login screen (Greeter.qml), run inside cage.
 // greeter-preview  the login screen in a normal window, with pretend logins.
+// lock        the lock screen: the login screen on a Wayland session lock,
+//             unlocked with PAM. TIDES_SAVER_SCENE is its screensaver state;
+//             TIDES_LOCK_IDLE=1 starts in it, continuing the screensaver
+//             from TIDES_SAVER_SEED / TIDES_SAVER_TIME.
+// lock-preview  the lock screen in a normal window, with pretend unlocks.
 
 import QtQuick
 import Qt.labs.folderlistmodel
@@ -27,6 +32,10 @@ ShellRoot {
     property string scene: Quickshell.env("TIDES_SCENE") || "planet-ring"
     property bool leaving: false
 
+    // The screensaver's scene item, so `state` can report where it is.
+    property var saverItem: null
+    signal saverRequested()
+
     function localPath(rel) {
         return Qt.resolvedUrl(rel).toString().replace(/^file:\/\//, "");
     }
@@ -34,6 +43,14 @@ ShellRoot {
     IpcHandler {
         target: "tides"
         function done(): void { root.leaving = true; }
+        // Screensaver: "<scene> <seed> <time>", for the lock screen to
+        // carry on from.
+        function state(): string {
+            const it = root.saverItem;
+            return it ? root.scene + " " + it.seed + " " + it.time : "";
+        }
+        // Lock screen: go to the screensaver state.
+        function saver(): void { root.saverRequested(); }
     }
 
     // Safety net: a splash never stays up if nobody says done.
@@ -120,7 +137,7 @@ ShellRoot {
                 anchors.fill: parent
                 visible: false
                 source: Qt.resolvedUrl("scenes/" + root.scene + "/Scene.qml")
-                onLoaded: item.roll()
+                onLoaded: { item.roll(); root.saverItem = item; }
             }
 
             NumberAnimation {
@@ -305,7 +322,82 @@ ShellRoot {
             Greeter {
                 anchors.fill: parent
                 scene: root.scene
-                fake: root.mode === "greeter-preview"
+                auth: root.mode === "greeter-preview" ? "fake" : "greetd"
+            }
+        }
+    }
+    // lock / lock-preview: the login screen (Greeter.qml) with PAM.
+    readonly property bool lockIdle: Quickshell.env("TIDES_LOCK_IDLE") === "1"
+    readonly property string saverScene: Quickshell.env("TIDES_SAVER_SCENE") || ""
+    readonly property real saverSeed: parseFloat(Quickshell.env("TIDES_SAVER_SEED") || "-1")
+    readonly property real saverTime: parseFloat(Quickshell.env("TIDES_SAVER_TIME") || "0")
+
+    component LockScreen: Greeter {
+        id: lockScreen
+        scene: root.scene
+        saverScene: root.saverScene
+        saverSeed: root.saverSeed
+        saverTime: root.saverTime
+        idle: root.lockIdle && root.saverScene !== ""
+        Connections {
+            target: root
+            function onSaverRequested() { lockScreen.goIdle(); }
+        }
+    }
+
+    LazyLoader {
+        active: root.mode === "lock"
+
+        WlSessionLock {
+            id: sessionLock
+            locked: true
+
+            // Once the compositor confirms the lock: tell `tides lock` it
+            // worked (it falls back to hyprlock otherwise), and close the
+            // screensaver underneath, which the lock now stands in for.
+            onSecureStateChanged: {
+                if (!secure) return;
+                Quickshell.execDetached(["touch", Quickshell.env("TIDES_LOCK_READY")]);
+                const saverPid = Quickshell.env("TIDES_SAVER_PID");
+                if (saverPid) Quickshell.execDetached(["kill", saverPid]);
+            }
+
+            WlSessionLockSurface {
+                color: "black"
+
+                LockScreen {
+                    anchors.fill: parent
+                    auth: "pam"
+                    user: Quickshell.env("TIDES_USER") || Quickshell.env("USER")
+                    onUnlocked: {
+                        sessionLock.locked = false;
+                        quitAfterUnlock.start();
+                    }
+                }
+            }
+        }
+    }
+
+    // Give the unlock a moment to reach the compositor before quitting.
+    Timer {
+        id: quitAfterUnlock
+        interval: 150
+        onTriggered: Qt.quit()
+    }
+
+    LazyLoader {
+        active: root.mode === "lock-preview"
+
+        FloatingWindow {
+            title: "tides: lock"
+            color: "black"
+            implicitWidth: 1280
+            implicitHeight: 720
+            onVisibleChanged: if (!visible) Qt.quit()
+
+            LockScreen {
+                anchors.fill: parent
+                auth: "fake"
             }
         }
     }
