@@ -62,6 +62,16 @@ float glow(float d, float k) {
     return exp(-abs(d) * k);
 }
 
+// Hash of a star cell and a channel k, 0-1 ("hash without sine"). It scales
+// the cell index down before mixing, so it stays random however far the field
+// has drifted (a float hash that scales up runs out of precision at large cell
+// indices and the stars line up). No uint: the shader also builds as GLSL ES 1.0.
+float starHash(vec2 cell, float k) {
+    vec3 p3 = fract(vec3(cell.xyx + vec3(seed * 0.731, seed * 1.379, 0.0) + k * 17.17) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
 // The star field drifts sideways (left to right) at this many screen heights
 // per second, so over time different stars come into view: about 25 minutes
 // to cross a 16:9 screen. Wrapped so the cell lookup keeps its precision; the
@@ -74,13 +84,12 @@ float stars(vec2 p) {
     const float CELL = 0.022;
     vec2 cell = floor(p / CELL);
     vec2 f = fract(p / CELL);
-    vec2 sv = vec2(seed * 0.0137, seed * 0.0291);
-    float h = hash21(cell + sv);
+    float h = starHash(cell, 0.0);
     if (h > 0.90) {
-        vec2 pos = vec2(hash21(cell + sv + 7.1), hash21(cell + sv + 3.7)) * 0.6 + 0.2;
+        vec2 pos = vec2(starHash(cell, 1.0), starHash(cell, 2.0)) * 0.6 + 0.2;
         float d = length((f - pos) * CELL) / px;           // distance in pixels
-        float size = mix(0.45, 1.1, pow(hash21(cell + sv + 1.3), 3.0));
-        float b = mix(0.25, 0.8, hash21(cell + sv + 9.2));
+        float size = mix(0.45, 1.1, pow(starHash(cell, 3.0), 3.0));
+        float b = mix(0.25, 0.8, starHash(cell, 4.0));
         float tw = 0.75 + 0.25 * sin(time * mix(0.6, 1.8, h) + h * 60.0);
         s = b * tw * smoothstep(size + 0.8, size - 0.4, d);
     }
