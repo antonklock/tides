@@ -18,6 +18,10 @@
 // to it when the screensaver is started while locked (see goIdle()). With
 // TIDES_SAVER_DARK set to some seconds, the scene fades to plain black after
 // that long in it and stops drawing; by default it keeps playing.
+//
+// Bluetooth: the "bluetooth" button (bottom right) or F13 runs `tides
+// bt-reset`, which powers the adapters off and on again for when paired
+// keyboards and mice stop reconnecting. F13 is meant for a macro key.
 
 import QtQuick
 import Qt5Compat.GraphicalEffects
@@ -191,6 +195,32 @@ Item {
         id: fakeAuth
         interval: 400
         onTriggered: field.text === "wrong" ? g.fail("wrong password") : g.succeed()
+    }
+
+    // ---------------------------------------------------------------- bluetooth
+    property bool btRestarting: false
+    function btReset() {
+        if (btRestarting) return;
+        btRestarting = true;
+        btDone.restart();
+        wake();
+        poke();
+        const cmd = [Quickshell.shellDir + "/tides", "bt-reset"];
+        if (fake) { console.log("would run", cmd.join(" ")); return; }
+        Quickshell.execDetached(cmd);
+    }
+    // The label says so for a while; the devices take ~30 s to come back.
+    Timer {
+        id: btDone
+        interval: 4000
+        onTriggered: g.btRestarting = false
+    }
+    // xkeyboard-config maps the F13 key to the XF86Tools keysym, which Qt
+    // reports as Key_Tools, so match both.
+    Shortcut {
+        sequences: ["F13", "Tools"]
+        context: Qt.WindowShortcut
+        onActivated: g.btReset()
     }
 
     // ---------------------------------------------------------------- scene
@@ -416,6 +446,18 @@ Item {
         Row {
             anchors { right: parent.right; bottom: parent.bottom; margins: 28 * g.u }
             spacing: 28 * g.u
+
+            Text {
+                text: g.btRestarting ? "restarting bluetooth…" : "bluetooth"
+                color: g.btRestarting || btHover.hovered ? g.stops[1] : g.muted
+                font.family: g.fontFamily
+                font.pixelSize: 16 * g.u
+                font.letterSpacing: 1 * g.u
+                Behavior on color { ColorAnimation { duration: 150 } }
+
+                HoverHandler { id: btHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: g.btReset() }
+            }
 
             Repeater {
                 model: [

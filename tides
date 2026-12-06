@@ -13,6 +13,8 @@
 #                              the lock screen in a window (pretend unlocks)
 #   sudo tides greeter-install [--vt N]
 #                              install the login screen for greetd
+#   tides bt-reset             turn the Bluetooth adapters off and on again
+#                              (when paired devices stop reconnecting)
 #   tides new <name>           new scene from template/
 #   tides plasma [scene]       package as a Plasma wallpaper (login screen)
 #   tides build [scene]        compile shaders (all scenes if none given)
@@ -212,6 +214,29 @@ TOML
         [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || exit 0
         qs ipc --pid "$pid" call tides done
         ;;
+    bt-reset)
+        # Power every Bluetooth adapter off and on again, over bluez's D-Bus
+        # API (no root needed: the greeter user runs this too, from the login
+        # screen's "bluetooth" button or F13). The Intel adapter sometimes
+        # wedges after boot and stops reconnecting paired devices; a power
+        # cycle clears it, and they come back within ~30 s. /sys/class/bluetooth
+        # also lists connections (hci0:3585): skip those.
+        adapters=()
+        for a in /sys/class/bluetooth/hci*; do
+            n="${a##*/}"
+            [[ -e "$a" && "$n" != *:* ]] && adapters+=("$n")
+        done
+        [[ ${#adapters[@]} -gt 0 ]] || die "no Bluetooth adapters"
+        for n in "${adapters[@]}"; do
+            busctl set-property org.bluez "/org/bluez/$n" org.bluez.Adapter1 Powered b false || true
+        done
+        sleep 1
+        for n in "${adapters[@]}"; do
+            busctl set-property org.bluez "/org/bluez/$n" org.bluez.Adapter1 Powered b true \
+                || echo "tides: couldn't power on $n" >&2
+        done
+        echo "bluetooth restarted (${adapters[*]})"
+        ;;
     build)
         if [[ $# -gt 0 ]]; then
             build_one "$1"
@@ -263,7 +288,7 @@ JSON
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
         ;;
     help|-h|--help)
-        sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         die "unknown command '$cmd' (see: tides help)"
