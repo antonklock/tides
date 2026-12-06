@@ -52,8 +52,7 @@ a key or the mouse wakes it. `TIDES_SAVER_AFTER` (seconds, `0` turns it off) and
 The screensaver (here and on the desktop) plays until something wakes it; with
 `TIDES_SAVER_DARK` set to some seconds it fades to plain black after that long
 and stops drawing.
-The mouse cursor stays hidden until the mouse moves, and while the screensaver
-plays.
+The mouse cursor is hidden while the screensaver plays.
 
 `sudo tides greeter-install` copies the runner, scenes and current theme to
 `/usr/local/share/tides` (greetd's `greeter` user can't read home folders),

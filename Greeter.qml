@@ -454,16 +454,18 @@ Item {
         focus: g.idle
         Keys.onPressed: (event) => { event.accepted = true; g.wake(); }
     }
+    // Hidden, not just disabled, outside the screensaver state: a disabled
+    // item still sets the cursor, and this one would blank it everywhere.
     MouseArea {
         anchors.fill: parent
-        enabled: g.idle
+        visible: g.idle
         hoverEnabled: true
         acceptedButtons: Qt.AllButtons
         cursorShape: Qt.BlankCursor
         // Movement counts once the pointer has gone a few pixels from where
         // it first showed up, so jitter doesn't wake it.
         property point start: Qt.point(-1, -1)
-        onEnabledChanged: start = Qt.point(-1, -1)
+        onVisibleChanged: start = Qt.point(-1, -1)
         onPositionChanged: (mouse) => {
             if (start.x < 0) { start = Qt.point(mouse.x, mouse.y); return; }
             if (Math.abs(mouse.x - start.x) + Math.abs(mouse.y - start.y) > 6) g.wake();
