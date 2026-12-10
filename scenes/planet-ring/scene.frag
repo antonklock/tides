@@ -3,8 +3,10 @@
 // blue -> green accent gradient. Everything is procedural. Above the horizon,
 // tiny satellites orbit the planet and the stars twinkle and drift slowly
 // sideways; below it, the scene is mirrored and run through a wave distortion.
-// Random per launch: star layout and satellite orbits (seed), ring tilt and
-// ring flatness (rolled in Scene.qml).
+// Random per launch: star layout (seed), satellite orbits, ring tilt and ring
+// flatness (all rolled in Scene.qml). Scene.qml also works out where each
+// satellite is, for the hover info boxes, so the orbit maths here and there
+// must match.
 
 layout(location = 0) in vec2 qt_TexCoord0;
 layout(location = 0) out vec4 fragColor;
@@ -18,6 +20,12 @@ layout(std140, binding = 0) uniform buf {
     float ringTilt;   // random per launch: ring rotation on screen, radians
     float ringFlat;   // random per launch: ring height / width
     vec2 resolution;  // pixels
+    // Satellite orbits, rolled in Scene.qml: (radius, tilt, squash, dir)
+    // each, and the three periods + a phase (0-1) in satTiming.
+    vec4 sat0;
+    vec4 sat1;
+    vec4 sat2;
+    vec4 satTiming;
 };
 
 const vec3 BLUE  = vec3(0x26, 0xBB, 0xD9) / 255.0;
@@ -47,12 +55,6 @@ const float RING_OUT   = 2.05;
 float px;  // one pixel in scene units
 
 vec3 grad(float t) { return mix(BLUE, GREEN, clamp(t, 0.0, 1.0)); }
-
-float hash21(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
 
 // Anti-aliased outline of a signed distance, plus a soft glow.
 float stroke(float d, float w) {
@@ -123,39 +125,26 @@ float segDist(vec2 p, vec2 a, vec2 b) {
 }
 
 // Satellites: SAT_COUNT of them, each on a circular orbit seen at an angle
-// (an ellipse like the ring) with its own random tilt, squash (ellipse
-// height / width), radius and direction. sin(th) < 0 is an orbit's near half (the lower half of the
-// ellipse, as for the ring); th = -pi/2 is the middle of it.
-//
-// Every orbit is built so the middle of its near half is over the visible
-// planet: within the disc (radius * squash < 1) and above the horizon (its
-// height there, -radius * squash * cos(tilt), stays above the horizon with
-// a margin). Each gets a random period within SAT_SPREAD of SAT_PERIOD.
-// Their first passes through that middle point are spread evenly, one every
-// SAT_PERIOD / SAT_COUNT seconds, and since each spends half its orbit on
-// the near side, two or more keep one there almost all the time. With
-// different speeds they slowly drift out of step, so the spread is kept
-// moderate.
+// (an ellipse like the ring) with its own tilt, squash (ellipse height /
+// width), radius, direction and period, rolled in Scene.qml's roll() (which
+// explains the choices). sin(th) < 0 is an orbit's near half (the lower half
+// of the ellipse, as for the ring); th = -pi/2 is the middle of it. Their
+// first passes through that middle point are spread evenly, one every
+// SAT_PERIOD / SAT_COUNT seconds.
 const int   SAT_COUNT  = 3;
-const float SAT_PERIOD = 180.0;  // average seconds per orbit
-const float SAT_SPREAD = 0.25;   // periods vary by up to +-25%
+const float SAT_PERIOD = 180.0;  // average seconds per orbit (as in Scene.qml)
 const float SAT_TRAIL  = 12.0;   // trail segments
 const float PI = 3.14159265;
-
-float satHash(float k, float j) {
-    return hash21(vec2(k * 7.31 + 1.0, j * 3.17) + vec2(seed * 0.0131, seed * 0.0297));
-}
 
 // Orbit k: radius (planet radii), tilt, squash, direction (+1 / -1), period.
 void satOrbit(float k, out float a, out float tilt, out float squash, out float dir,
               out float period) {
-    a = 1.08 + 0.17 * satHash(k, 1.0);                   // low orbit, inside the ring
-    tilt = (satHash(k, 2.0) * 2.0 - 1.0) * 75.0 * PI / 180.0;
-    // Keep the middle of the near half over the disc and above the horizon.
-    float maxFlat = min((PLANET_LIFT - 0.12) / (a * cos(tilt)), 0.9 / a);
-    squash = mix(0.05, maxFlat, satHash(k, 3.0));
-    dir = satHash(k, 4.0) < 0.5 ? -1.0 : 1.0;
-    period = SAT_PERIOD * (1.0 + SAT_SPREAD * (satHash(k, 5.0) * 2.0 - 1.0));
+    vec4 o = k < 0.5 ? sat0 : (k < 1.5 ? sat1 : sat2);
+    a = o.x;
+    tilt = o.y;
+    squash = o.z;
+    dir = o.w;
+    period = k < 0.5 ? satTiming.x : (k < 1.5 ? satTiming.y : satTiming.z);
 }
 
 // Position at orbit angle th, relative to the planet centre, in planet radii.
@@ -178,7 +167,7 @@ vec2 satellite(vec2 m, float k) {
     satOrbit(k, a, tilt, squash, dir, period);
     // When it first passes the middle of its near half: spread evenly over an
     // average period, from a random start.
-    float tMid = (satHash(0.0, 9.0) + k / float(SAT_COUNT)) * SAT_PERIOD;
+    float tMid = (satTiming.w + k / float(SAT_COUNT)) * SAT_PERIOD;
     float th = -0.5 * PI + dir * 2.0 * PI * (time - tMid) / period;
     vec2 sp = satPos(a, tilt, squash, th);
     if (length(m - sp) > 0.4) return vec2(0.0);

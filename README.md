@@ -32,6 +32,8 @@ The default scene is `planet-ring`.
 - Edits to the QML files reload in place too.
 - **Click** or **R**: new random values and replay the intro.
 - **[** and **]**: previous / next scene.
+- **Hover** a planet-ring satellite for a box about a real spacecraft that
+  went to Saturn. This works on the wallpaper too, over empty desktop.
 
 ### Login screen (greetd)
 
@@ -145,6 +147,11 @@ Every scene declares the shared uniforms, in both `scene.frag` and
 | `seed`       | 0–1000, set by the scene's `roll()`        |
 | `resolution` | size in pixels                             |
 
+A scene can also react to hovering: give `Scene.qml` a `pointer` property
+(a `point`, x < 0 when the pointer is away). The preview and the wallpaper
+set it; the other modes don't, since there any movement wakes or is the
+login screen's.
+
 To add a scene-specific uniform, declare it in the shader's uniform block and
 as a property with the same name in `Scene.qml`. Random values go in that
 file's `roll()`, which runs on every launch and on every R in the preview.
@@ -164,5 +171,5 @@ doesn't allow constant arrays. Write values out or use functions instead.
 
 | Scene         | Description                                                    |
 |---------------|----------------------------------------------------------------|
-| `planet-ring` | Large outline planet with a randomly tilted ring over a liquid horizon, small satellites orbiting it, and reflected stars. |
+| `planet-ring` | Large outline planet with a randomly tilted ring over a liquid horizon, small satellites orbiting it (hover one for a real Saturn spacecraft), and reflected stars. |
 | `ravine`      | Slow flight down a snaking ravine standing in the same liquid: layered cliff sections whose shapes drift from cliffs to slopes, peaks and ledges. |

@@ -20,6 +20,12 @@ Loader {
 
     source: Qt.resolvedUrl("scenes/" + name + "/Scene.qml")
 
+    // Pointer position for scenes that react to hovering (a `pointer`
+    // property); x < 0 = the pointer left. Others ignore it.
+    function pointAt(x, y) {
+        if (item && item.pointer !== undefined) item.pointer = Qt.point(x, y);
+    }
+
     function reroll() {
         if (!item) return;
         item.roll();

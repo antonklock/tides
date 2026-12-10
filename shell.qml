@@ -78,6 +78,7 @@ ShellRoot {
             color: "black"
 
             SceneView {
+                id: wall
                 anchors.fill: parent
                 name: root.scene
                 opacity: root.leaving ? 0 : 1
@@ -88,6 +89,16 @@ ShellRoot {
                         onRunningChanged: if (!running && root.leaving) Qt.quit()
                     }
                 }
+            }
+
+            // Wallpaper: hovering (the pointer reaches it over empty desktop).
+            MouseArea {
+                anchors.fill: parent
+                enabled: root.mode === "background"
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+                onPositionChanged: (mouse) => wall.pointAt(mouse.x, mouse.y)
+                onExited: wall.pointAt(-1, -1)
             }
         }
     }
@@ -201,7 +212,10 @@ ShellRoot {
 
             MouseArea {
                 anchors.fill: parent
+                hoverEnabled: true
                 onClicked: loader.reroll()
+                onPositionChanged: (mouse) => loader.pointAt(mouse.x, mouse.y)
+                onExited: loader.pointAt(-1, -1)
             }
 
             // Scene name and keys, shown for a few seconds after a switch.
