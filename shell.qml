@@ -174,9 +174,27 @@ ShellRoot {
                 sortField: FolderListModel.Name
             }
 
+            // Qt Quick 3D scenes (ribbons) list their shader files in
+            // `shaderFiles`; Quick3D compiles them itself, so a save only
+            // needs a new revision for it to load them again.
+            Variants {
+                model: loader.item && loader.item.shaderFiles ? loader.item.shaderFiles : []
+
+                FileView {
+                    required property string modelData
+                    path: root.localPath("scenes/" + root.scene + "/" + modelData)
+                    watchChanges: true
+                    onFileChanged: {
+                        win.error = "";
+                        loader.revision = Date.now();
+                    }
+                }
+            }
+
             // Recompile on save and swap the new shader in without reloading.
             FileView {
-                path: root.localPath("scenes/" + root.scene + "/scene.frag")
+                path: loader.item && !loader.item.shaderFiles
+                    ? root.localPath("scenes/" + root.scene + "/scene.frag") : ""
                 watchChanges: true
                 onFileChanged: compile.running = true
             }

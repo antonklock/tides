@@ -42,7 +42,7 @@ die() { echo "tides: $*" >&2; exit 1; }
 
 scene_dir() {
     local dir="$ROOT/scenes/$1"
-    [[ -f "$dir/scene.frag" ]] || die "no scene '$1' (see: tides list)"
+    [[ -f "$dir/Scene.qml" ]] || die "no scene '$1' (see: tides list)"
     echo "$dir"
 }
 
@@ -50,6 +50,9 @@ scene_dir() {
 # or older than the source (used before a splash, so login stays fast).
 build_one() {
     local dir; dir="$(scene_dir "$1")"
+    # Qt Quick 3D scenes (ribbons) have no scene.frag: Quick3D compiles their
+    # shaders itself when it loads them.
+    [[ -f "$dir/scene.frag" ]] || return 0
     if [[ "${2:-}" == --if-stale && "$dir/scene.frag.qsb" -nt "$dir/scene.frag" ]]; then
         return
     fi
@@ -266,7 +269,10 @@ TOML
         out="$ROOT/dist/plasma/$id"
         rm -rf "$out"
         mkdir -p "$out/contents/ui"
-        cp "$ROOT/plasma/main.qml" "$dir/Scene.qml" "$dir/scene.frag.qsb" "$out/contents/ui/"
+        # The scene's QML and shaders (a .qsb, or a Quick3D scene's sources).
+        cp "$dir"/* "$out/contents/ui/"
+        rm -f "$out/contents/ui/scene.frag"
+        cp "$ROOT/plasma/main.qml" "$out/contents/ui/"
         cat > "$out/metadata.json" <<JSON
 {
     "KPackageStructure": "Plasma/Wallpaper",
