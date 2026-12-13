@@ -4,6 +4,8 @@
 #   tides preview [scene]      live preview window (hot reload, R, [ ])
 #   tides splash [scene]       login splash; fades out on `tides done`
 #   tides background [scene]   animated wallpaper, stays up
+#   tides reload background [scene]
+#                              restart the wallpaper (same scene if none given)
 #   tides screensaver [scene]  full screen above windows; any input closes it
 #   tides done                 tell a running splash to fade out
 #   tides greeter-preview      the login screen in a window (pretend logins)
@@ -39,6 +41,16 @@ LOCK_PID="${XDG_RUNTIME_DIR:-/tmp}/tides-lock.pid"
 LOCK_READY="${XDG_RUNTIME_DIR:-/tmp}/tides-lock.ready"
 
 die() { echo "tides: $*" >&2; exit 1; }
+
+# PIDs of this repo's Quickshell instances running in one mode. They all share
+# the command line `qs -p $ROOT`, so the mode comes from their environment.
+mode_pids() {
+    local p
+    for p in $(pgrep -x qs || true); do
+        [[ "$(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" == "qs -p $ROOT " ]] || continue
+        tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "TIDES_MODE=$1" && echo "$p"
+    done
+}
 
 scene_dir() {
     local dir="$ROOT/scenes/$1"
@@ -210,6 +222,30 @@ user = "greeter"
 TOML
         echo "installed to $GREETER_DIR, greetd on VT $vt ($conf)"
         ;;
+    reload)
+        [[ "${1:-}" == background ]] || die "usage: tides reload background [scene]"
+        scene="${2:-}"
+        pids=($(mode_pids background))
+        for p in "${pids[@]}"; do
+            # Keep the running scene unless another was asked for.
+            [[ -n "$scene" ]] || scene="$(tr '\0' '\n' < "/proc/$p/environ" \
+                | sed -n 's/^TIDES_SCENE=//p')"
+            kill "$p" 2>/dev/null || true
+        done
+        scene="${scene:-$DEFAULT_SCENE}"
+        scene_dir "$scene" >/dev/null
+        # Wait up to 3 s for the old one to let go of the layer.
+        for _ in $(seq 30); do
+            alive=0
+            for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+            [[ $alive == 0 ]] && break
+            sleep 0.1
+        done
+        # Detached, so it outlives this terminal.
+        setsid -f "$ROOT/tides" background "$scene" >/dev/null 2>&1 </dev/null
+        if [[ ${#pids[@]} -gt 0 ]]; then echo "background restarted ($scene)"
+        else echo "background started ($scene, none was running)"; fi
+        ;;
     done)
         pid="$(cat "$SPLASH_PID" 2>/dev/null || true)"
         rm -f "$SPLASH_PID"
@@ -294,7 +330,7 @@ JSON
         for dir in "$ROOT"/scenes/*/; do basename "$dir"; done
         ;;
     help|-h|--help)
-        sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         die "unknown command '$cmd' (see: tides help)"

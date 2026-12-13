@@ -11,6 +11,7 @@ and needs no images.
 tides preview [scene]      # live preview window
 tides splash [scene]       # login splash, fades out on `tides done`
 tides background [scene]   # animated wallpaper
+tides reload background [scene]  # restart the wallpaper (keeps its scene)
 tides screensaver [scene]  # full screen above windows; any input closes it
 tides done                 # fade out a running splash
 tides greeter-preview      # the login screen in a window (pretend logins)
