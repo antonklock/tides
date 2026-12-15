@@ -163,7 +163,9 @@ path, which is why there's no shared base component.)
 
 Shaders are compiled with `qsb` (from `qt6-shadertools`) into
 `scene.frag.qsb`, which is not committed: `tides` builds it when missing or
-out of date.
+out of date. A scene may also have `effect.frag`, a 2D shader it lays
+over its whole picture (a `ShaderEffect` as a layer effect), built the same
+way to `effect.frag.qsb`.
 
 GLSL notes: the compiled shader includes GLSL ES 1.0 for some drivers, which
 doesn't allow constant arrays. Write values out or use functions instead.

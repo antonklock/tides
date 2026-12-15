@@ -199,6 +199,13 @@ ShellRoot {
                 onFileChanged: compile.running = true
             }
 
+            // A scene's effect.frag (any scene may have one), the same way.
+            FileView {
+                path: loader.item ? root.localPath("scenes/" + root.scene + "/effect.frag") : ""
+                watchChanges: true
+                onFileChanged: compile.running = true
+            }
+
             Process {
                 id: compile
                 command: [root.localPath("tides"), "build", root.scene]

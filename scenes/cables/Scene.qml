@@ -48,6 +48,22 @@ Item {
 
     function roll() { scene.roll(); }
 
+    // ------------------------------------------------------- film grain
+    // Over everything, the cockpit too (effect.frag): a new frame of grain
+    // 24 times a second, strongest in the midtones.
+    property real grain: 0.12              // strength (0: off)
+    property real grainSize: 1.6           // a grain's size, in pixels
+    property real grainColour: 0.25        // how coloured it is (0: grey)
+    layer.enabled: grain > 0
+    layer.effect: ShaderEffect {
+        property real time: root.time
+        property real grain: root.grain
+        property real grainSize: root.grainSize
+        property real grainColour: root.grainColour
+        property vector2d resolution: Qt.vector2d(width, height)
+        fragmentShader: Qt.resolvedUrl("effect.frag.qsb") + "?rev=" + root.revision
+    }
+
     // ------------------------------------------------------- the cockpit
     property real cockpitZoom: 1.22        // drawn this much over size (pushes in; moving never shows its edges)
     property real cockpitDrop: 0.06        // moved down this far, in screen heights, to open up the middle

@@ -58,19 +58,21 @@ scene_dir() {
     echo "$dir"
 }
 
-# Compile one scene's shader. With --if-stale, only when the .qsb is missing
-# or older than the source (used before a splash, so login stays fast).
+# Compile one scene's 2D shaders: scene.frag (a ShaderEffect scene) and
+# effect.frag (an effect any scene may lay over itself), each to a .qsb
+# beside it. With --if-stale, only those missing or older than their source
+# (used before a splash, so login stays fast). Qt Quick 3D scenes' own
+# shaders are compiled by Quick3D when it loads them.
 build_one() {
     local dir; dir="$(scene_dir "$1")"
-    # Qt Quick 3D scenes (ribbons) have no scene.frag: Quick3D compiles their
-    # shaders itself when it loads them.
-    [[ -f "$dir/scene.frag" ]] || return 0
-    if [[ "${2:-}" == --if-stale && "$dir/scene.frag.qsb" -nt "$dir/scene.frag" ]]; then
-        return
-    fi
-    # Several GLSL targets: the GL driver picks the one it supports.
-    "$QSB" --glsl "100 es,120,150" --hlsl 50 --msl 12 \
-        -o "$dir/scene.frag.qsb" "$dir/scene.frag" >/dev/null
+    local f
+    for f in scene.frag effect.frag; do
+        [[ -f "$dir/$f" ]] || continue
+        [[ "${2:-}" == --if-stale && "$dir/$f.qsb" -nt "$dir/$f" ]] && continue
+        # Several GLSL targets: the GL driver picks the one it supports.
+        "$QSB" --glsl "100 es,120,150" --hlsl 50 --msl 12 \
+            -o "$dir/$f.qsb" "$dir/$f" >/dev/null
+    done
 }
 
 # Where greeter-install puts the login screen: greetd's greeter user can't
@@ -307,7 +309,7 @@ TOML
         mkdir -p "$out/contents/ui"
         # The scene's QML and shaders (a .qsb, or a Quick3D scene's sources).
         cp "$dir"/* "$out/contents/ui/"
-        rm -f "$out/contents/ui/scene.frag"
+        rm -f "$out/contents/ui/scene.frag" "$out/contents/ui/effect.frag"
         cp "$ROOT/plasma/main.qml" "$out/contents/ui/"
         cat > "$out/metadata.json" <<JSON
 {
