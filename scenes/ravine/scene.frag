@@ -38,6 +38,7 @@ const float SPACING = 1.0;    // distance between sections
 const int   COUNT   = 26;     // sections drawn
 const float NEAR    = 0.04;   // sections closer than this are skipped
 const float FAR     = 25.0;   // sections fade in from here
+const float REFL_EASE = 0.05; // reflection gap (screen heights) over which the waves build up
 
 float px;  // one pixel in scene units
 
@@ -262,8 +263,14 @@ void main() {
         float tz = cy * F - sy * p.x;            // ray's z per unit t
         if (tz < 0.05) continue;                 // plane is behind, off to the side
         float t = d / tz;
-        bool reflected = camY + (p.y - HORIZON) * t < 0.0;
-        vec2 q = reflected ? pw : p;
+        float wy = camY + (p.y - HORIZON) * t;   // height where the ray meets the plane
+        bool reflected = wy < 0.0;
+        // The waves bend a reflection less the closer it is to what it
+        // mirrors: gap is the screen distance from this pixel up to its
+        // source (twice the point's height), so where a wall stands in the
+        // water its reflection joins it cleanly and ripples further down.
+        float gap = 2.0 * max(-wy, 0.0) / t;
+        vec2 q = reflected ? mix(p, pw, 1.0 - exp(-gap / REFL_EASE)) : p;
         t = d / max(cy * F - sy * q.x, 0.05);
         vec2 w = vec2(camX + (cy * q.x + sy * F) * t, camY + (q.y - HORIZON) * t);
         if (reflected) w.y = abs(w.y);
@@ -271,8 +278,6 @@ void main() {
         float rise = smoothstep(0.0, 1.0, intro * 1.4 - d / FAR * 0.4);
         float sd, sdi;
         section(i, w, rise, sd, sdi);
-        // Waterline only near the ravine face, not across the whole wall base.
-        float wl = exp(-max(-sd, 0.0) * 5.0);
         float scale = 1.0 / t;   // world units -> screen units on this plane
         sd *= scale;
         sdi *= scale;
@@ -282,8 +287,7 @@ void main() {
         float a = smoothstep(FAR, FAR - 3.0, d);
         float cov = smoothstep(px, -px, sd) * a;
         float lines = stroke(sd, 1.0 * px) + 0.10 * glow(sd, 160.0)
-                    + 0.22 * stroke(sdi, 0.7 * px)
-                    + 0.45 * stroke(w.y * scale, 0.7 * px) * cov * wl;   // waterline
+                    + 0.22 * stroke(sdi, 0.7 * px);
         vec3 c = rc * (lines * fade + 0.03 * fade * cov);
         col += trans * c * (reflected ? refl : 1.0);
         trans *= 1.0 - cov;
