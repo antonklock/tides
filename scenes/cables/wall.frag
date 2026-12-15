@@ -1,4 +1,4 @@
-// cables: the pipe and chamber walls.
+// cables: the pipe and chamber walls, lined with a tangle of small pipes.
 //
 // Junctions: the inside of a junction is the union of its sphere and its
 // arms (straight cylinders leadLen long out of the centre, one per pipe), so
@@ -9,24 +9,41 @@
 // none), skipping its own arm. A junction's sphere is drawn with hubA as
 // itself and ownArmA = -1.
 //
-// Shading (a first go, to get the pipe look right): black steel lit by a
-// light at the camera, grooved rings at panel joints, and energy stripes
-// running along the pipe in recessed channels, with pulses flowing down
-// them. Rims glow where a pipe opens into a chamber. Everything fades into
-// the dark with distance.
+// The lining: no wall shows, only small pipes laid over it in three layers
+// of different sizes. Each layer is a grid of square cells on the wall
+// (along the path, and round it: a whole number of cells round, and along
+// a whole number into Scene.qml's wrapLength, so it closes up). Every cell
+// joins its four sides with two pipes: two 90 degree elbows (tight bends)
+// or a crossing, one pipe over the other. So every pipe carries on into the
+// next cell, and the whole layer is one tangled network. Each side of a
+// cell gives the pipe through it a thickness, and a pipe changes thickness
+// with a reducer at its elbow (or half way across a crossing).
+//
+// The pipes are drawn as raised cylinders: at each point the highest pipe
+// surface of any layer shows (layers sit at different heights, so pipes
+// pass over and under each other), shaded with its cylinder's normal. Where
+// no pipe is, there's only a dark gap. It's all in the shader on the smooth
+// wall: no real relief, so at grazing angles it flattens out. Far away,
+// where a layer's cells shrink to a few pixels, its pipes fade to an even
+// tone instead of shimmering.
+//
+// The light cables along a pipe are real (pipes.vert). Lit by a light at the camera; everything fades into the dark.
 
 VARYING vec3 vLocal;
 VARYING vec3 vWorld;
 VARYING vec3 vNormal;
 VARYING vec2 vWall;
+VARYING vec3 vAlong;
+VARYING vec3 vRound;
 
 const vec3 BLUE  = vec3(0.149, 0.733, 0.851);   // #26BBD9
 const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
-const vec3 STEEL = vec3(0.010, 0.011, 0.014);  // near black
 
-const float STRIPES = 6.0;       // round the pipe
-const float RING_SPACING = 1.5;  // panel joints; divides Scene.qml's wrapLength
-const float PULSE_SPACING = 8.0; // between pulses on a stripe; divides it too
+const float WRAP = 96.0;           // Scene.qml's wrapLength
+const float CABLES = 6.0;          // light cables round the pipe
+const float CABLE_RADIUS = 0.018;
+const float PULSE_SPACING = 8.0;   // divides WRAP
+const float BEND = 0.2;            // elbows' bend radius, in cells
 
 bool inArm(vec3 q, vec4 arm)
 {
@@ -51,25 +68,130 @@ bool inJunction(vec3 p, vec4 hub, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 a4, f
     return false;
 }
 
-// How far p on the sphere is from the rim of the hole arm cuts (in world
-// units, roughly), large when the arm isn't there.
-float rimDist(vec3 q, vec4 arm)
-{
-    if (arm.w < 0.5) return 100.0;
-    float t = dot(q, arm.xyz);
-    if (t <= 0.0) return 100.0;
-    return abs(length(q - arm.xyz * t) - tubeRadius);
-}
-
 float hash11(float x)
 {
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
 }
 
-// A thin line of half width w at distance d, its edge blurred by aa.
-float line(float d, float w, float aa)
+// Hash of whole-numbered coordinates, 0-1 ("hash without sine": stays
+// random for large indices).
+float hash3(vec3 p)
 {
-    return 1.0 - smoothstep(w - aa, w + aa, abs(d));
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+// The elbow from a cell's west side to its north side, in cell units
+// (p from the cell's middle, x along, y round): straight in from the west,
+// a bend of radius BEND about the middle, straight out to the north.
+// Returns the offset from the nearest point on its centre line to p, and
+// in t how far along it that point is (0 west, 1 north).
+vec2 elbow(vec2 p, out float t)
+{
+    vec2 best = vec2(0.0, p.y);
+    float bd = 1e9;
+    t = 0.0;
+    if (p.x <= -BEND) {
+        bd = abs(p.y);
+        best = vec2(0.0, p.y);
+        t = 0.45 * (p.x + 0.5) / (0.5 - BEND);
+    }
+    if (p.y >= BEND && abs(p.x) < bd) {
+        bd = abs(p.x);
+        best = vec2(p.x, 0.0);
+        t = 1.0 - 0.45 * (0.5 - p.y) / (0.5 - BEND);
+    }
+    if (p.x > -BEND && p.y < BEND) {
+        vec2 q = p - vec2(-BEND, BEND);
+        float l = length(q);
+        vec2 dir = l > 1e-5 ? q / l : vec2(0.0, -1.0);
+        vec2 o = q - dir * BEND;
+        if (length(o) < bd) {
+            best = o;
+            t = 0.45 + 0.1 * clamp(atan(dir.x, -dir.y) / 1.5707963, 0.0, 1.0);
+        }
+    }
+    return best;
+}
+
+// The pixel's best (highest) pipe surface so far.
+float bestH;
+vec3 bestN;
+float bestTone;
+float bestDetail;
+float bestK;       // how far out from the pipe's middle, 0..1
+
+vec3 wallN;     // into the pipe
+vec3 along;     // the wall's directions, world space
+vec3 round_;
+
+// One pipe piece through the cell: o its offset (cell units) from the
+// pipe's centre line, t how far along, rA/rB its thickness (radius, world
+// units) at the two ends, lift its height above the layer.
+void piece(vec2 o, float t, float rA, float rB, float lift, vec2 cellSize,
+           float base, float tone, float detail)
+{
+    float r = mix(rA, rB, smoothstep(0.42, 0.58, t));
+    vec2 ow = o * cellSize;
+    float d = length(ow);
+    if (d >= r) return;
+    float k = d / r;
+    float h = base + lift + r * sqrt(1.0 - k * k);
+    if (h <= bestH) return;
+    bestH = h;
+    vec3 side = d > 1e-6 ? normalize(ow.x * along + ow.y * round_) : wallN;
+    bestN = normalize(side * k + wallN * sqrt(1.0 - k * k));
+    bestTone = tone;
+    bestDetail = detail;
+    bestK = k;
+}
+
+// One layer: `around` cells round (circ the distance round), cells
+// cellLen long, `count` of them along before the pattern repeats; pipe
+// radii rMin..rMax (world units) on top of height `base`; px the world
+// size of a pixel here.
+void layer(float s, float u, float circ, float around, float cellLen, float count,
+           float base, float rMin, float rMax, float px, float id)
+{
+    vec2 cellSize = vec2(cellLen, circ / around);
+    float detail = smoothstep(2.5, 6.0, min(cellSize.x, cellSize.y) / px);
+    vec2 g = vec2(s / cellSize.x, u * around);
+    vec2 cell = floor(g);
+    vec2 p = fract(g) - 0.5;
+    float j = mod(cell.x, count);
+    float i = mod(cell.y, around);
+    float j1 = mod(cell.x + 1.0, count);
+    float i1 = mod(cell.y + 1.0, around);
+
+    // Thickness through each side (shared with the next cell).
+    float rW = mix(rMin, rMax, hash3(vec3(j, i, id + 0.1)));
+    float rE = mix(rMin, rMax, hash3(vec3(j1, i, id + 0.1)));
+    float rS = mix(rMin, rMax, hash3(vec3(j, i, id + 0.6)));
+    float rN = mix(rMin, rMax, hash3(vec3(j, i1, id + 0.6)));
+
+    float kind = hash3(vec3(j, i, id + 0.35));
+    float tone = hash3(vec3(j, i, id + 0.8));
+    float t;
+    if (kind < 0.3) {
+        // A crossing: one straight over the other.
+        float over = hash3(vec3(j, i, id + 0.95)) < 0.5 ? 0.04 : 0.0;
+        piece(vec2(0.0, p.y), p.x + 0.5, rW, rE, over, cellSize, base, tone, detail);
+        piece(vec2(p.x, 0.0), p.y + 0.5, rS, rN, 0.04 - over, cellSize, base,
+              fract(tone + 0.37), detail);
+    } else if (kind < 0.65) {
+        // West to north, east to south.
+        vec2 o = elbow(p, t);
+        piece(o, t, rW, rN, 0.0, cellSize, base, tone, detail);
+        o = elbow(-p, t);
+        piece(-o, t, rE, rS, 0.0, cellSize, base, fract(tone + 0.37), detail);
+    } else {
+        // West to south, east to north.
+        vec2 o = elbow(vec2(p.x, -p.y), t);
+        piece(vec2(o.x, -o.y), t, rW, rS, 0.0, cellSize, base, tone, detail);
+        o = elbow(vec2(-p.x, p.y), t);
+        piece(vec2(-o.x, o.y), t, rE, rN, 0.0, cellSize, base, fract(tone + 0.37), detail);
+    }
 }
 
 void MAIN()
@@ -80,63 +202,58 @@ void MAIN()
     vec3 toCam = CAMERA_POSITION - vWorld;
     float dist = length(toCam);
     vec3 V = toCam / dist;
-    vec3 N = normalize(vNormal);
-    if (dot(N, V) < 0.0) N = -N;
-    float ndv = max(dot(N, V), 0.0);
+    wallN = normalize(vNormal);
+    if (dot(wallN, V) < 0.0) wallN = -wallN;
+    along = normalize(vAlong);
+    round_ = normalize(vRound);
 
-    // The light rides with the camera.
-    float fall = 1.0 / (1.0 + 0.12 * dist * dist);
-    float diffuse = ndv * fall;
-    float spec = pow(ndv, 24.0) * fall;
+    float s = vWall.x;
+    float u = vWall.y;
+    float R = isHub > 0.5 ? hubRadius : tubeRadius;
+    float circ = 6.2831853 * R;
+    float px = max(max(fwidth(s), fwidth(u) * circ), 1e-5);
 
-    vec3 col = STEEL * (0.12 + 1.5 * diffuse) + vec3(0.35, 0.40, 0.48) * 0.04 * spec;
+    // Cells along: a whole number in WRAP on a pipe (so the pattern closes
+    // up where its distance wraps); on a chamber there's no wrap.
+    bestH = -1.0;
+    bestN = wallN;
+    bestTone = 0.0;
+    bestDetail = 1.0;
+    bestK = 0.0;
+    bool hub = isHub > 0.5;
+    float big = circ / 6.0, mid = circ / 12.0, small = circ / 24.0;
+    float cBig = hub ? big : WRAP / floor(WRAP / big + 0.5);
+    float cMid = hub ? mid : WRAP / floor(WRAP / mid + 0.5);
+    float cSmall = hub ? small : WRAP / floor(WRAP / small + 0.5);
+    // On a pipe the lining is real (pipes.vert): the wall is only the dark
+    // behind it. A chamber still has it painted on.
+    if (hub) {
+        layer(s, u, circ, 6.0, cBig, 100000.0, 0.0, 0.11, 0.2, px, 1.0);
+        layer(s, u, circ, 12.0, cMid, 100000.0, 0.06, 0.05, 0.1, px, 2.0);
+        layer(s, u, circ, 24.0, cSmall, 100000.0, 0.12, 0.022, 0.048, px, 3.0);
+    }
+
     vec3 glow = vec3(0.0);
+    bool cableHit = false;
 
-    if (isHub < 0.5) {
-        float s = vWall.x;
-        float around = vWall.y * STRIPES;
-        // World units per unit of s and of `around`, for anti-aliasing.
-        float circ = 6.2831853 * tubeRadius / STRIPES;
-        float aaS = max(fwidth(s), 0.002);
-        float aaA = max(fwidth(around) * circ, 0.002);
-
-        // Panel joints: a dark groove with a lit lip on the far side.
-        float rs = (fract(s / RING_SPACING) - 0.5) * RING_SPACING;
-        float groove = line(rs, 0.03, aaS);
-        float lip = line(rs - 0.06, 0.02, aaS);
-        col *= 1.0 - 0.75 * groove;
-        col += STEEL * 2.0 * lip * diffuse;
-
-        // Stripes: a recessed channel and a glowing line down it.
-        float id = floor(around);
-        float ac = (fract(around) - 0.5) * circ;
-        float channel = line(ac, 0.05, aaA);
-        col *= 1.0 - 0.55 * channel;
-        float core = line(ac, 0.012, aaA);
-        float halo = exp(-ac * ac * 1400.0);
-
-        // Pulses flow forward along each stripe: a bright head, a fading
-        // tail behind it.
-        float ph = fract((s - flow) / PULSE_SPACING + hash11(id));
-        float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
-        vec3 tint = mix(BLUE, GREEN, hash11(id + 7.0));
-        glow += tint * (core * (0.35 + 2.2 * pulse) + halo * (0.08 + 0.7 * pulse));
+    // The pipes, lit by the light at the camera.
+    float fall = 1.0 / (1.0 + 0.12 * dist * dist);
+    vec3 col = vec3(0.0);
+    if (!cableHit && bestH > -0.5) {
+        float ndv = max(dot(bestN, V), 0.0);
+        vec3 metal = mix(vec3(0.006, 0.007, 0.009), vec3(0.030, 0.033, 0.040), bestTone);
+        // Lower down the stack is more shut in, and each pipe darkens
+        // towards its sides, where it meets what's under it.
+        float ao = mix(0.15, 1.0, smoothstep(0.02, 0.2, bestH))
+                 * mix(0.2, 1.0, sqrt(1.0 - bestK * bestK));
+        vec3 lit = metal * (0.08 + 2.4 * ndv * fall) * ao
+                 + vec3(0.50, 0.58, 0.68) * 0.3 * pow(ndv, 48.0) * fall * ao;
+        // Far off, an even tone instead of detail too fine to draw.
+        vec3 flatTone = vec3(0.012, 0.013, 0.016) * (0.08 + 1.4 * fall);
+        col = mix(flatTone, lit, bestDetail);
+    } else if (!cableHit) {
+        col = vec3(0.004, 0.004, 0.005) * (0.12 + 1.6 * fall);
     }
-
-    // Glowing rims where a pipe meets a chamber, on both sides of the seam.
-    float rim = 100.0;
-    if (isHub > 0.5) {
-        vec3 q = vLocal - hubA.xyz;
-        rim = min(rim, rimDist(q, armA0));
-        rim = min(rim, rimDist(q, armA1));
-        rim = min(rim, rimDist(q, armA2));
-        rim = min(rim, rimDist(q, armA3));
-        rim = min(rim, rimDist(q, armA4));
-    } else {
-        if (hubA.w > 0.5) rim = min(rim, abs(length(vLocal - hubA.xyz) - hubRadius));
-        if (hubB.w > 0.5) rim = min(rim, abs(length(vLocal - hubB.xyz) - hubRadius));
-    }
-    glow += mix(BLUE, GREEN, 0.5) * (exp(-rim * 30.0) * 1.2 + exp(-rim * 6.0) * 0.12);
 
     // Into the dark: the glow carries a little farther than the walls.
     col *= exp(-dist * fogDensity);

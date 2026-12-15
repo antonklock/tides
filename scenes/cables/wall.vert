@@ -14,6 +14,8 @@ VARYING vec3 vLocal;    // model space, for the junction tests
 VARYING vec3 vWorld;    // world space, for lighting and fog
 VARYING vec3 vNormal;   // into the pipe (or chamber)
 VARYING vec2 vWall;     // x: distance along the path, wrapped; y: round, 0..1
+VARYING vec3 vAlong;    // the wall's direction along x
+VARYING vec3 vRound;    // and round (y increasing)
 
 vec3 bez(float t)
 {
@@ -37,7 +39,10 @@ void MAIN()
         vec3 r = vec3(sin(th) * cos(a), cos(th), sin(th) * sin(a));
         p = hubRadius * r;
         n = -r;
-        vWall = vec2(0.0, UV0.y);
+        // On the sphere: x is distance from pole to pole.
+        vWall = vec2(UV0.x * 3.14159265 * hubRadius, UV0.y);
+        vAlong = vec3(cos(th) * cos(a), -sin(th), cos(th) * sin(a));
+        vRound = vec3(-sin(a), 0.0, cos(a));
     } else {
         float s = UV0.x * tubeLen;
         vec3 C;
@@ -59,6 +64,8 @@ void MAIN()
         p = C + tubeRadius * r;
         n = -r;
         vWall = vec2(s + sOffset, UV0.y);
+        vAlong = T;
+        vRound = -sin(a) * N + cos(a) * B;
     }
 
     vLocal = p;

@@ -44,7 +44,7 @@ Item {
     property real seed: 0
     property real revision: 0
     // Watched by the preview: saving one reloads the shaders.
-    readonly property var shaderFiles: ["wall.vert", "wall.frag"]
+    readonly property var shaderFiles: ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag"]
 
     function roll() { scene.roll(); }
 
@@ -751,6 +751,95 @@ Item {
             }
         }
 
+        // The lining's block: everything on one stretch of a pipe's wall,
+        // as tubes of `sides` round by `rings` long, with no shape yet:
+        // pipes.vert works out where each goes. A vertex carries what it's
+        // part of (NORMAL: layer 0-2, 3 a light cable, 4 a tower or antenna;
+        // and which of its cell's pipes, or which spot), its cell (UV1:
+        // along, round) and where on the tube it is (UV0: ring 0..1, round
+        // 0..1). The big pipes (layer 0) run straight, one per cell. The
+        // buildings (layer 4) are boxes instead: for every cell of a grid,
+        // three (base, setback, mast; NORMAL.y), each five faces of four
+        // corners (VERTEX: corner, face). See pipes.vert.
+        readonly property var liningLayers: [
+            { cellsAlong: 4, cellsRound: 6, sides: 10, pipes: 1 },
+            { cellsAlong: 8, cellsRound: 12, sides: 7, pipes: 2 },
+            { cellsAlong: 16, cellsRound: 24, sides: 5, pipes: 2 }
+        ]
+        readonly property int liningRings: 8
+        readonly property int cityAlong: 8         // buildings: cells per block, along
+        readonly property int cityRound: 18        // and round (a multiple of the 6 cables)
+        readonly property int blocksPerPipe: 10    // covers the longest pipe
+
+        ProceduralMesh {
+            id: liningBlock
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                const tubeAt = (layer, slot, cellAlong, cellRound, sides, rings) => {
+                    const first = pos.length;
+                    for (let k = 0; k < rings; k++) {
+                        for (let m = 0; m < sides; m++) {
+                            pos.push(Qt.vector3d(m, k, layer));
+                            nrm.push(Qt.vector3d(layer, slot, 0));
+                            uv.push(Qt.vector2d(k / (rings - 1), m / sides));
+                            uv1.push(Qt.vector2d(cellAlong, cellRound));
+                        }
+                    }
+                    for (let k = 0; k < rings - 1; k++) {
+                        for (let m = 0; m < sides; m++) {
+                            const a = first + k * sides + m, b = first + k * sides + (m + 1) % sides;
+                            idx.push(a, a + sides, b, b, a + sides, b + sides);
+                        }
+                    }
+                };
+                scene.liningLayers.forEach((L, layer) => {
+                    for (let j = 0; j < L.cellsAlong; j++)
+                        for (let i = 0; i < L.cellsRound; i++)
+                            for (let slot = 0; slot < L.pipes; slot++)
+                                tubeAt(layer, slot, j, i, L.sides, scene.liningRings);
+                });
+                for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, 6, scene.liningRings);
+                for (let j = 0; j < scene.cityAlong; j++) {
+                    for (let i = 0; i < scene.cityRound; i++) {
+                        for (let tier = 0; tier < 3; tier++) {
+                            for (let face = 0; face < 5; face++) {
+                                const first = pos.length;
+                                for (let c = 0; c < 4; c++) {
+                                    pos.push(Qt.vector3d(c, face, 0));
+                                    nrm.push(Qt.vector3d(4, tier, 0));
+                                    uv.push(Qt.vector2d(0, 0));
+                                    uv1.push(Qt.vector2d(j, i));
+                                }
+                                idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                            }
+                        }
+                    }
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
+        // The blocks along a pipe, one instance each (INSTANCE_DATA.x).
+        InstanceList {
+            id: liningBlocks
+            instances: [
+                InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(3, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(4, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(5, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(6, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(7, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(8, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(9, 0, 0, 0) }
+            ]
+        }
+
         // An empty slot's values.
         readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
                                          sOffset: 0, startArm: -1, u: tubeUniforms({
@@ -813,6 +902,55 @@ Item {
                     property real flow: scene.flow
                     property real fogDensity: scene.fogDensity
                     property real intro: scene.intro
+                }
+
+                // Its lining of small pipes, at the same place.
+                Model {
+                    geometry: liningBlock
+                    instancing: liningBlocks
+                    materials: CustomMaterial {
+                        shadingMode: CustomMaterial.Unshaded
+                        cullMode: Material.NoCulling
+                        vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
+                        fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
+
+                        property real tubeRadius: scene.tubeRadius
+                        property real hubRadius: scene.hubRadius
+                        property real leadLen: scene.lead
+                        property real tubeLen: tube.t.len
+                        property real leadA: tube.t.leadA
+                        property real leadB: tube.t.leadB
+                        property real bezLen: tube.t.bezLen
+                        property vector3d b0: tube.t.u.b0
+                        property vector3d b1: tube.t.u.b1
+                        property vector3d b2: tube.t.u.b2
+                        property vector3d b3: tube.t.u.b3
+                        property vector3d d0: tube.t.u.d0
+                        property vector3d d1: tube.t.u.d1
+                        property vector3d refUp: tube.t.u.refUp
+                        property vector3d endPos: tube.t.u.endPos
+                        property real sOffset: tube.t.sOffset
+
+                        // The junction at each end (w = 0: none) and its arms.
+                        property vector4d hubA: tube.t.u.hubA
+                        property vector4d armA0: tube.t.u.armsA[0]
+                        property vector4d armA1: tube.t.u.armsA[1]
+                        property vector4d armA2: tube.t.u.armsA[2]
+                        property vector4d armA3: tube.t.u.armsA[3]
+                        property vector4d armA4: tube.t.u.armsA[4]
+                        property real ownArmA: tube.t.startArm
+                        property vector4d hubB: tube.t.u.hubB
+                        property vector4d armB0: tube.t.u.armsB[0]
+                        property vector4d armB1: tube.t.u.armsB[1]
+                        property vector4d armB2: tube.t.u.armsB[2]
+                        property vector4d armB3: tube.t.u.armsB[3]
+                        property vector4d armB4: tube.t.u.armsB[4]
+                        property real ownArmB: 0
+
+                        property real flow: scene.flow
+                        property real fogDensity: scene.fogDensity
+                        property real intro: scene.intro
+                    }
                 }
             }
         }
