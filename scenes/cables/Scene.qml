@@ -11,7 +11,7 @@
 // or into a sphere for a junction chamber; wall.frag shades it.
 //
 // The network: a pipe segment runs from one node to the next. Its centre line
-// is a straight lead, a cubic Bezier and another straight lead (4 units long
+// is a straight lead, a cubic Bezier and another straight lead (8 units long
 // at a junction, so the pipes there are straight cylinders). A node is either
 // a plain joint (the next pipe carries straight on) or a junction: a sphere
 // with the incoming pipe and 2-4 outgoing ones, its "arms". The inside of a
@@ -22,6 +22,9 @@
 // Only the path the camera takes is built on: the pipes it doesn't take run
 // on until they're lost in the dark, then end.
 //
+// The cockpit (cockpit.png, transparent windows) is laid over the view,
+// drifting a little with the ship's turns so the ride has some weight.
+//
 // Precision: the network lives in absolute coordinates here (doubles), and
 // everything handed to Quick3D is relative to `origin`, the start of the pipe
 // the camera is in, so the numbers on the GPU stay small however far it goes.
@@ -30,8 +33,9 @@ import QtQuick
 import QtQuick3D
 import QtQuick3D.Helpers
 
-View3D {
-    id: scene
+Item {
+    id: root
+    clip: true
 
     // Shared properties: the runner (SceneView) drives time, intro and
     // revision. revision reloads the shaders after an edit.
@@ -42,491 +46,852 @@ View3D {
     // Watched by the preview: saving one reloads the shaders.
     readonly property var shaderFiles: ["wall.vert", "wall.frag"]
 
-    // ------------------------------------------------------------- tweaks
-    property real speed: 2.4               // camera, world units per second
-    property real tubeRadius: 1.0          // the pipes
-    property real hubRadius: 1.75          // the junction chambers
-    property real continueChance: 0.35     // a node is a plain joint, not a junction
-    property real flowSpeed: 7.0           // energy pulses, units per second
-    property real fogDensity: 0.14         // how fast the pipe fades into the dark
+    function roll() { scene.roll(); }
 
-    // Straight length of a pipe at a junction. The arms only overlap near
-    // the centre (branches at least ~50 degrees apart part within 2.5 radii),
-    // and wall.frag tests the arms as straight cylinders this long.
-    readonly property real lead: 4.0
-    // Wrap for distances along the path in the shaders: a multiple of the
-    // wall pattern's spacings (wall.frag) so the wrap doesn't show.
-    readonly property real wrapLength: 96.0
+    // ------------------------------------------------------- the cockpit
+    property real cockpitZoom: 1.22        // drawn this much over size (pushes in; moving never shows its edges)
+    property real cockpitDrop: 0.06        // moved down this far, in screen heights, to open up the middle
+    // The drop used: no more than keeps the image's top edge 0.05 screen
+    // heights off the top, room for it to sway.
+    readonly property real drop: Math.min(cockpitDrop, (cockpitZoom - 1) / 2 - 0.05)
+    property real cockpitShift: 0.06       // drift per rad/s of pitch or yaw, in screen heights
+    property real cockpitTilt: 3.0         // tilt per rad/s of roll, degrees
+    property real cockpitSpring: 3.0       // how quickly it settles (rad/s); lower is heavier
+    property real windowCentre: 0.30       // middle of the windscreen, down the image (0 top, 1 bottom)
+    property real viewAngle: 55            // vertical field of view on screen, degrees (lower zooms in)
 
-    // ---------------------------------------------------------- the network
-    // What's drawn: the pipe segments and junctions near the camera. Slots
-    // past the end of these lists are hidden.
-    property var tubes: []
-    property var hubs: []
-    property var origin: [0, 0, 0]
-    readonly property int tubeSlots: 24
-    readonly property int hubSlots: 8
-
-    // Everything else: the path being followed (chain), the random stream
-    // that grows it, the camera's up vector. Not properties of their own, so
-    // changing them doesn't set off bindings.
-    property var net: null
-
-    function rng(s) {
-        // mulberry32: the same seed always gives the same network.
-        let a = Math.floor(s * 7919) >>> 0;
-        return function () {
-            a = (a + 0x6D2B79F5) >>> 0;
-            let t = a;
-            t = Math.imul(t ^ (t >>> 15), t | 1);
-            t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-            return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-        };
+    // The cockpit's size and resting place. It covers the screen at
+    // cockpitZoom, anchored at the top middle: its top edge sits the same
+    // way above the screen whatever the shape, and on a screen wider than
+    // the image it grows downwards (cropping the dashboard, not the
+    // canopy). Centred left to right.
+    readonly property real imageScale: {
+        const iw = cockpit.implicitWidth || 1672, ih = cockpit.implicitHeight || 941;
+        return Math.max(width * cockpitZoom / iw, height * cockpitZoom / ih);
     }
+    readonly property real cockpitTop: ((1 - cockpitZoom) / 2 + drop) * height
+    // Where the windscreen's middle is on screen (the cockpit at rest): the
+    // view is centred there, so the tunnel runs out through the windscreen.
+    readonly property real windowY: cockpitTop + windowCentre * (cockpit.implicitHeight || 941) * imageScale
 
-    // Vectors as [x, y, z] arrays, in double precision.
-    function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
-    function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
-    function mul(a, k) { return [a[0] * k, a[1] * k, a[2] * k]; }
-    function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-    function cross(a, b) {
-        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    }
-    function norm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return mul(a, 1 / l); }
-    // Rotate v about the unit axis k (Rodrigues).
-    function rotate(v, k, ang) {
-        const c = Math.cos(ang), s = Math.sin(ang);
-        return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
-    }
-    // v with its part along unit d taken out, made unit length.
-    function perpTo(v, d) { return norm(sub(v, mul(d, dot(v, d)))); }
-    // Any unit vector at right angles to unit d.
-    function anyPerp(d) { return perpTo(Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], d); }
-    function vec3(a) { return Qt.vector3d(a[0], a[1], a[2]); }
-    function vec4(a, w) { return Qt.vector4d(a[0], a[1], a[2], w); }
+    View3D {
+        id: scene
+        // Taller than the screen and centred on the windscreen, running off
+        // the top (it's clipped there).
+        x: 0
+        width: parent.width
+        height: 2 * Math.max(parent.height - root.windowY, root.windowY)
+        y: root.windowY - height / 2
 
-    // A cubic Bezier and its derivative.
-    function bez(b, t) {
-        const m = 1 - t;
-        return add(add(mul(b[0], m * m * m), mul(b[1], 3 * m * m * t)),
-                   add(mul(b[2], 3 * m * t * t), mul(b[3], t * t * t)));
-    }
+        property real time: root.time
+        property real intro: root.intro
+        property real seed: root.seed
+        property real revision: root.revision
 
-    // A new pipe segment from p0 heading d0. `up` is any vector at right
-    // angles to d0: the wall pattern's frame starts from it (wall.vert keeps
-    // it at right angles to the pipe all the way along). startHub/startArm:
-    // the junction it leaves from and which of its arms it is, or null.
-    // endKind: 0 open end (a pipe not taken), 1 plain joint, 2-4 a junction
-    // with that many ways on.
-    function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind) {
-        const range = (a, b) => a + (b - a) * r();
-        const leadA = startHub ? lead : 0.5;
-        const leadB = endKind >= 2 ? lead : 0.5;
-        const length = endKind === 0 ? range(20, 26) : range(12, 22);
+        // ------------------------------------------------------------- tweaks
+        property real speed: 2.4               // camera, world units per second
+        property real tubeRadius: 1.0          // the pipes
+        property real hubRadius: 1.75          // the junction chambers
+        property real continueChance: 0.35     // a node is a plain joint, not a junction
+        property real flowSpeed: 7.0           // energy pulses, units per second
+        // The ship spins about its own axis as it flies, all the time, at
+        // about rollSpeed (drifting between
+        // (1 - rollVariation) and (1 + rollVariation) times that). It times the
+        // spin so that at the middle of each turn (a bend in a pipe, or the way
+        // it takes through a junction) the inside of the turn is straight above
+        // or below it, so it pitches up or down round it like a ship turning on
+        // its thrusters, and slows its spin through the turn (turnHold) to keep
+        // the pitch clean. Now and then it eases to a stop in a turn and spins
+        // back the other way (reverseChance per turn, at least two turns
+        // apart, never into a flair). It only ever moves forward along the centre line,
+        // never off it.
+        property real rollSpeed: 0.3           // radians per second
+        property real rollVariation: 0.5
+        property real turnHold: 0.35           // spin through a turn's middle, against its pace (0 stops)
+        property real reverseChance: 0.2
+        property real minBend: 8               // degrees: gentler bends aren't lined up for
+        property real maxRollRate: 0.5         // nor bends it would have to roll faster than this
+                                               // (on average, rad/s) to line up for in time
+        property real maxFlairRate: 0.9        // a flair can roll this fast (on average, rad/s)
+        // Flair: now and then the ship throws in an extra half roll on the way
+        // into a junction, ending somewhere between entering the chamber and
+        // just after leaving it (flairEnd, units from the centre). It rolls the
+        // way it always spins, and comes out pitching the other way.
+        property real flairChance: 0.3
+        property var flairEnd: [-1.75, 2.75]   // chamber entrance .. just past its exit
+        property real smoothing: 0.5           // heading blur along a pipe, units (sigma)
+        property real cornerCut: 5.5           // camera's curve through a junction, units each side (< lead)
+        property real fogDensity: 0.14         // how fast the pipe fades into the dark
 
-        // Turn by 10-50 degrees about a random axis, and keep from climbing
-        // or diving too steeply for long.
-        const axis = rotate(anyPerp(d0), d0, r() * 2 * Math.PI);
-        let d1 = rotate(d0, axis, range(10, 50) * Math.PI / 180);
-        if (Math.abs(d1[1]) > 0.6) d1 = norm([d1[0], d1[1] * 0.4, d1[2]]);
+        // Straight length of a pipe at a junction. The arms only overlap near
+        // the centre (branches at least ~50 degrees apart part within 2.5 radii),
+        // and wall.frag tests the arms as straight cylinders this long.
+        readonly property real lead: 8.0
+        // Wrap for distances along the path in the shaders: a multiple of the
+        // wall pattern's spacings (wall.frag) so the wrap doesn't show.
+        readonly property real wrapLength: 96.0
 
-        // Bezier between the leads, local to p0.
-        const mid = Math.max(6, length - leadA - leadB);
-        const b0 = mul(d0, leadA);
-        const b3 = add(b0, mul(norm(add(d0, d1)), mid));
-        const k = mid / 3;
-        const b = [b0, add(b0, mul(d0, k)), sub(b3, mul(d1, k)), b3];
-        let bezLen = 0, prev = b0;
-        for (let i = 1; i <= 48; i++) {
-            const q = bez(b, i / 48);
-            bezLen += Math.hypot(...sub(q, prev));
-            prev = q;
+        // ---------------------------------------------------------- the network
+        // What's drawn: the pipe segments and junctions near the camera. Slots
+        // past the end of these lists are hidden.
+        property var tubes: []
+        property var hubs: []
+        property var origin: [0, 0, 0]
+        readonly property int tubeSlots: 24
+        readonly property int hubSlots: 8
+
+        // Everything else: the path being followed (chain), the random stream
+        // that grows it, the camera's up vector. Not properties of their own, so
+        // changing them doesn't set off bindings.
+        property var net: null
+
+        function rng(s) {
+            // mulberry32: the same seed always gives the same network.
+            let a = Math.floor(s * 7919) >>> 0;
+            return function () {
+                a = (a + 0x6D2B79F5) >>> 0;
+                let t = a;
+                t = Math.imul(t ^ (t >>> 15), t | 1);
+                t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
         }
-        const endLocal = add(b3, mul(d1, leadB));
 
-        const seg = {
-            p0: p0, d0: d0, d1: d1, up: up, b: b,
-            leadA: leadA, leadB: leadB, bezLen: bezLen,
-            len: leadA + bezLen + leadB,
-            p1: add(p0, endLocal), endLocal: endLocal,
-            sOffset: sOffset, startHub: startHub, startArm: startArm,
-            endKind: endKind, endHub: null, start: 0
-        };
-        // The frame's up vector where it ends (wall.vert's, at the end).
-        seg.endUp = perpTo(up, d1);
-        if (endKind >= 2) seg.endHub = makeHub(r, seg.p1, d1, endKind);
-        seg.u = tubeUniforms(seg);
-        return seg;
-    }
-
-    // A junction at p, entered heading dIn, with n ways on spread evenly
-    // round a cone about dIn (a wider cone for more ways, so they stay
-    // apart). Arm 0 is the way in, pointing back up the incoming pipe.
-    function makeHub(r, p, dIn, n) {
-        const range = (a, b) => a + (b - a) * r();
-        const cone = (n === 2 ? range(30, 38) : n === 3 ? range(36, 44) : range(42, 50)) * Math.PI / 180;
-        const e1 = rotate(anyPerp(dIn), dIn, r() * 2 * Math.PI);
-        const arms = [mul(dIn, -1)];
-        for (let i = 0; i < n; i++) {
-            const az = (i + range(-0.08, 0.08)) * 2 * Math.PI / n;
-            const side = rotate(e1, dIn, az);
-            arms.push(norm(add(mul(dIn, Math.cos(cone)), mul(side, Math.sin(cone)))));
+        // Vectors as [x, y, z] arrays, in double precision.
+        function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+        function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+        function mul(a, k) { return [a[0] * k, a[1] * k, a[2] * k]; }
+        function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+        function cross(a, b) {
+            return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
         }
-        const hub = { pos: p, arms: arms, taken: 1 + Math.floor(r() * n), stubs: [] };
-        hub.u = { arms: armUniforms(arms) };
-        return hub;
-    }
+        function norm(a) { const l = Math.hypot(a[0], a[1], a[2]) || 1; return mul(a, 1 / l); }
+        // Rotate v about the unit axis k (Rodrigues).
+        function rotate(v, k, ang) {
+            const c = Math.cos(ang), s = Math.sin(ang);
+            return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c)));
+        }
+        // v with its part along unit d taken out, made unit length.
+        function perpTo(v, d) { return norm(sub(v, mul(d, dot(v, d)))); }
+        // Any unit vector at right angles to unit d.
+        function anyPerp(d) { return perpTo(Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], d); }
+        function vec3(a) { return Qt.vector3d(a[0], a[1], a[2]); }
+        function vec4(a, w) { return Qt.vector4d(a[0], a[1], a[2], w); }
 
-    function armUniforms(arms) {
-        const out = [];
-        for (let i = 0; i < 5; i++)
-            out.push(i < arms.length ? vec4(arms[i], 1) : Qt.vector4d(0, 0, 1, 0));
-        return out;
-    }
+        // A cubic Bezier and its derivative.
+        function bez(b, t) {
+            const m = 1 - t;
+            return add(add(mul(b[0], m * m * m), mul(b[1], 3 * m * m * t)),
+                       add(mul(b[2], 3 * m * t * t), mul(b[3], t * t * t)));
+        }
 
-    // The material values for a segment, made once.
-    function tubeUniforms(seg) {
-        const none = armUniforms([]);
-        return {
-            b0: vec3(seg.b[0]), b1: vec3(seg.b[1]), b2: vec3(seg.b[2]), b3: vec3(seg.b[3]),
-            d0: vec3(seg.d0), d1: vec3(seg.d1), refUp: vec3(seg.up),
-            endPos: vec3(seg.endLocal),
-            hubA: seg.startHub ? Qt.vector4d(0, 0, 0, 1) : Qt.vector4d(0, 0, 0, 0),
-            armsA: seg.startHub ? seg.startHub.u.arms : none,
-            hubB: seg.endHub ? vec4(seg.endLocal, 1) : Qt.vector4d(0, 0, 0, 0),
-            armsB: seg.endHub ? seg.endHub.u.arms : none
-        };
-    }
+        // A new pipe segment from p0 heading d0. `up` is any vector at right
+        // angles to d0: the wall pattern's frame starts from it (wall.vert keeps
+        // it at right angles to the pipe all the way along). startHub/startArm:
+        // the junction it leaves from and which of its arms it is, or null.
+        // endKind: 0 open end (a pipe not taken), 1 plain joint, 2-4 a junction
+        // with that many ways on.
+        function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind) {
+            const range = (a, b) => a + (b - a) * r();
+            const leadA = startHub ? lead : 0.5;
+            const leadB = endKind >= 2 ? lead : 0.5;
+            const length = endKind === 0 ? range(20, 26) : range(12, 22);
 
-    // The next end for the path: a plain joint, or a junction with 2-4 ways
-    // (2 most often).
-    function pickEnd(r) {
-        if (r() < continueChance) return 1;
-        const x = r();
-        return x < 0.45 ? 2 : x < 0.8 ? 3 : 4;
-    }
+            // Turn by 10-50 degrees about a random axis, and keep from climbing
+            // or diving too steeply for long.
+            const axis = rotate(anyPerp(d0), d0, r() * 2 * Math.PI);
+            let d1 = rotate(d0, axis, range(10, 50) * Math.PI / 180);
+            if (Math.abs(d1[1]) > 0.6) d1 = norm([d1[0], d1[1] * 0.4, d1[2]]);
 
-    // Point on segment seg at distance s along it, absolute.
-    function segPoint(seg, s) {
-        let q;
-        if (s <= seg.leadA) q = mul(seg.d0, s);
-        else if (s >= seg.len - seg.leadB) q = sub(seg.endLocal, mul(seg.d1, seg.len - s));
-        else q = bez(seg.b, (s - seg.leadA) / seg.bezLen);
-        return add(seg.p0, q);
-    }
-
-    // Grow the path by one segment, off the end of the last.
-    function extend() {
-        const r = net.r;
-        const last = net.chain[net.chain.length - 1];
-        const off = (last.sOffset + last.len) % wrapLength;
-        let next;
-        if (last.endHub) {
-            const hub = last.endHub;
-            for (let i = 1; i < hub.arms.length; i++) {
-                const d = hub.arms[i];
-                const up = perpTo(last.endUp, d);
-                if (i === hub.taken) next = makeSegment(r, hub.pos, d, up, hub, i, off, pickEnd(r));
-                else hub.stubs.push(makeSegment(r, hub.pos, d, up, hub, i, off, 0));
+            // Bezier between the leads, local to p0.
+            const mid = Math.max(6, length - leadA - leadB);
+            const b0 = mul(d0, leadA);
+            const b3 = add(b0, mul(norm(add(d0, d1)), mid));
+            const k = mid / 3;
+            const b = [b0, add(b0, mul(d0, k)), sub(b3, mul(d1, k)), b3];
+            let bezLen = 0, prev = b0;
+            for (let i = 1; i <= 48; i++) {
+                const q = bez(b, i / 48);
+                bezLen += Math.hypot(...sub(q, prev));
+                prev = q;
             }
-        } else {
-            next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
-        }
-        next.start = last.start + last.len;
-        net.chain.push(next);
-    }
+            const endLocal = add(b3, mul(d1, leadB));
 
-    // Start the network afresh around distance D. It starts at the last
-    // multiple of 500 before D and is grown from there, so the same seed and
-    // time always give the same pipes (the lock screen taking over from the
-    // screensaver picks up where it was).
-    function rebuild(D) {
-        const epoch = Math.floor(D / 500);
-        const r = rng(seed + 1 + epoch * 0.618);
-        const first = makeSegment(r, [0, 0, 0], [0, 0, -1], [0, 1, 0], null, -1, 0, pickEnd(r));
-        first.start = epoch * 500;
-        net = { r: r, chain: [first], current: null, up: [0, 1, 0] };
-        grow(D);
-    }
-
-    // Build the path out to 50 units ahead of D, and drop what's 25 behind.
-    function grow(D) {
-        const chain = net.chain;
-        let changed = false;
-        while (chain[chain.length - 1].start + chain[chain.length - 1].len < D + 50) {
-            extend();
-            while (chain.length > 1 && chain[0].start + chain[0].len < D - 25) chain.shift();
-            changed = true;
+            const seg = {
+                p0: p0, d0: d0, d1: d1, up: up, b: b,
+                leadA: leadA, leadB: leadB, bezLen: bezLen,
+                len: leadA + bezLen + leadB,
+                p1: add(p0, endLocal), endLocal: endLocal,
+                sOffset: sOffset, startHub: startHub, startArm: startArm,
+                endKind: endKind, endHub: null, start: 0
+            };
+            // The frame's up vector where it ends (wall.vert's, at the end).
+            seg.endUp = perpTo(up, d1);
+            // The bend is a planar turn (the Bezier lies in the plane of d0 and
+            // d1), so the ship can pitch round it.
+            if (Math.acos(Math.max(-1, Math.min(1, dot(d0, d1)))) > minBend * Math.PI / 180)
+                seg.bend = makeTurn(r, perpTo(d1, d0), false);
+            if (endKind >= 2) seg.endHub = makeHub(r, seg.p1, d1, endKind);
+            seg.u = tubeUniforms(seg);
+            return seg;
         }
-        while (chain.length > 1 && chain[0].start + chain[0].len < D - 25) {
-            chain.shift();
-            changed = true;
-        }
-        if (changed || tubes.length === 0) publish();
-    }
 
-    // Hand the segments and junctions to the slots.
-    function publish() {
-        const t = [], h = [];
-        for (const seg of net.chain) {
-            t.push(seg);
-            if (seg.endHub) {
-                h.push(seg.endHub);
-                for (const stub of seg.endHub.stubs) t.push(stub);
+        // A junction at p, entered heading dIn, with n ways on spread evenly
+        // round a cone about dIn (a wider cone for more ways, so they stay
+        // apart). Arm 0 is the way in, pointing back up the incoming pipe.
+        function makeHub(r, p, dIn, n) {
+            const range = (a, b) => a + (b - a) * r();
+            const cone = (n === 2 ? range(30, 38) : n === 3 ? range(36, 44) : range(42, 50)) * Math.PI / 180;
+            const e1 = rotate(anyPerp(dIn), dIn, r() * 2 * Math.PI);
+            const arms = [mul(dIn, -1)];
+            for (let i = 0; i < n; i++) {
+                const az = (i + range(-0.08, 0.08)) * 2 * Math.PI / n;
+                const side = rotate(e1, dIn, az);
+                arms.push(norm(add(mul(dIn, Math.cos(cone)), mul(side, Math.sin(cone)))));
             }
+            const hub = { pos: p, arms: arms, taken: 1 + Math.floor(r() * n), stubs: [] };
+            hub.turn = makeTurn(r, perpTo(arms[hub.taken], dIn), true);
+            hub.u = { arms: armUniforms(arms) };
+            return hub;
         }
-        if (t.length > tubeSlots) console.warn("cables: more pipes than slots:", t.length);
-        if (h.length > hubSlots) console.warn("cables: more junctions than slots:", h.length);
-        tubes = t;
-        hubs = h;
-    }
 
-    // Where the path is at distance D, absolute.
-    function pathAt(D) {
-        const chain = net.chain;
-        let seg = chain[0];
-        for (const c of chain) if (c.start <= D) seg = c;
-        return segPoint(seg, Math.max(0, Math.min(seg.len, D - seg.start)));
-    }
+        // A turn the ship lines up for: which way it turns (`dir`, square to
+        // the heading coming in), and for a junction perhaps a flair roll.
+        function makeTurn(r, dir, junction) {
+            const t = { dir: dir, junction: junction, extraRoll: 0 };
+            if (junction && r() < flairChance) {
+                t.extraRoll = Math.PI;
+                t.flairEnd = flairEnd[0] + (flairEnd[1] - flairEnd[0]) * r();
+            }
+            return t;
+        }
 
-    function local(p) { return Qt.vector3d(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]); }
+        function armUniforms(arms) {
+            const out = [];
+            for (let i = 0; i < 5; i++)
+                out.push(i < arms.length ? vec4(arms[i], 1) : Qt.vector4d(0, 0, 1, 0));
+            return out;
+        }
 
-    function advance() {
-        const D = speed * time;
-        if (!net || D < net.chain[0].start || D > net.chain[net.chain.length - 1].start + 200)
-            rebuild(D);
-        else
+        // The material values for a segment, made once.
+        function tubeUniforms(seg) {
+            const none = armUniforms([]);
+            return {
+                b0: vec3(seg.b[0]), b1: vec3(seg.b[1]), b2: vec3(seg.b[2]), b3: vec3(seg.b[3]),
+                d0: vec3(seg.d0), d1: vec3(seg.d1), refUp: vec3(seg.up),
+                endPos: vec3(seg.endLocal),
+                hubA: seg.startHub ? Qt.vector4d(0, 0, 0, 1) : Qt.vector4d(0, 0, 0, 0),
+                armsA: seg.startHub ? seg.startHub.u.arms : none,
+                hubB: seg.endHub ? vec4(seg.endLocal, 1) : Qt.vector4d(0, 0, 0, 0),
+                armsB: seg.endHub ? seg.endHub.u.arms : none
+            };
+        }
+
+        // The next end for the path: a plain joint, or a junction with 2-4 ways
+        // (2 most often).
+        function pickEnd(r) {
+            if (r() < continueChance) return 1;
+            const x = r();
+            return x < 0.45 ? 2 : x < 0.8 ? 3 : 4;
+        }
+
+        // Point on segment seg at distance s along it, absolute.
+        function segPoint(seg, s) {
+            let q;
+            if (s <= seg.leadA) q = mul(seg.d0, s);
+            else if (s >= seg.len - seg.leadB) q = sub(seg.endLocal, mul(seg.d1, seg.len - s));
+            else q = bez(seg.b, (s - seg.leadA) / seg.bezLen);
+            return add(seg.p0, q);
+        }
+
+        // Grow the path by one segment, off the end of the last.
+        function extend() {
+            const r = net.r;
+            const last = net.chain[net.chain.length - 1];
+            const off = (last.sOffset + last.len) % wrapLength;
+            let next;
+            if (last.endHub) {
+                const hub = last.endHub;
+                for (let i = 1; i < hub.arms.length; i++) {
+                    const d = hub.arms[i];
+                    const up = perpTo(last.endUp, d);
+                    if (i === hub.taken) next = makeSegment(r, hub.pos, d, up, hub, i, off, pickEnd(r));
+                    else hub.stubs.push(makeSegment(r, hub.pos, d, up, hub, i, off, 0));
+                }
+            } else {
+                next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
+            }
+            next.start = last.start + last.len;
+            net.chain.push(next);
+        }
+
+        // Start the network afresh around distance D. It starts at the last
+        // multiple of 500 before D and is grown from there, so the same seed and
+        // time always give the same pipes (the lock screen taking over from the
+        // screensaver picks up where it was).
+        function rebuild(D) {
+            const epoch = Math.floor(D / 500);
+            const r = rng(seed + 1 + epoch * 0.618);
+            const first = makeSegment(r, [0, 0, 0], [0, 0, -1], [0, 1, 0], null, -1, 0, pickEnd(r));
+            first.start = epoch * 500;
+            net = { r: r, chain: [first], current: null, up: [0, 1, 0], keys: [] };
             grow(D);
-
-        // The pipe the camera is in sets the origin.
-        let cur = net.chain[0];
-        for (const c of net.chain) if (c.start <= D) cur = c;
-        if (net.current !== cur) {
-            net.current = cur;
-            origin = cur.p0;
         }
 
-        // The camera rides the centre line, averaged over a couple of units
-        // so it rounds off the corner at a junction, and looks a few units
-        // ahead. Its up vector is carried along, kept square to where it
-        // looks, so it rolls with the turns but never spins on its own.
-        let pos = [0, 0, 0];
-        for (let i = -2; i <= 2; i++) pos = add(pos, pathAt(D + 0.75 * i));
-        pos = mul(pos, 1 / 5);
-        let ahead = [0, 0, 0];
-        for (let i = 0; i < 3; i++) ahead = add(ahead, pathAt(D + 3.0 + 1.5 * i));
-        ahead = mul(ahead, 1 / 3);
-        const F = norm(sub(ahead, pos));
-        let up = perpTo(net.up, F);
-        net.up = up;
-
-        cam.position = local(pos);
-        cam.rotation = basisQuat(norm(cross(F, up)), up, mul(F, -1));
-    }
-
-    // The rotation taking the camera's axes (x right, y up, z back) to X, Y, Z.
-    function basisQuat(X, Y, Z) {
-        const m00 = X[0], m01 = Y[0], m02 = Z[0];
-        const m10 = X[1], m11 = Y[1], m12 = Z[1];
-        const m20 = X[2], m21 = Y[2], m22 = Z[2];
-        const tr = m00 + m11 + m22;
-        let w, x, y, z;
-        if (tr > 0) {
-            const s = 0.5 / Math.sqrt(tr + 1);
-            w = 0.25 / s; x = (m21 - m12) * s; y = (m02 - m20) * s; z = (m10 - m01) * s;
-        } else if (m00 > m11 && m00 > m22) {
-            const s = 2 * Math.sqrt(1 + m00 - m11 - m22);
-            w = (m21 - m12) / s; x = 0.25 * s; y = (m01 + m10) / s; z = (m02 + m20) / s;
-        } else if (m11 > m22) {
-            const s = 2 * Math.sqrt(1 + m11 - m00 - m22);
-            w = (m02 - m20) / s; x = (m01 + m10) / s; y = 0.25 * s; z = (m12 + m21) / s;
-        } else {
-            const s = 2 * Math.sqrt(1 + m22 - m00 - m11);
-            w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s;
+        // Build the path out to 80 units ahead of D (the roll is planned that
+        // far ahead), and drop what's 25 behind.
+        function grow(D) {
+            const chain = net.chain;
+            let changed = false;
+            while (chain[chain.length - 1].start + chain[chain.length - 1].len < D + 80) {
+                extend();
+                while (chain.length > 1 && chain[0].start + chain[0].len < D - 25) chain.shift();
+                changed = true;
+            }
+            while (chain.length > 1 && chain[0].start + chain[0].len < D - 25) {
+                chain.shift();
+                changed = true;
+            }
+            if (changed || tubes.length === 0) publish(D);
         }
-        return Qt.quaternion(w, x, y, z);
-    }
 
-    // Energy pulses: how far they've moved, wrapped (double precision here).
-    readonly property real flow: (flowSpeed * time) % wrapLength
-
-    function roll() {
-        seed = Math.random() * 1000;
-        net = null;
-        advance();
-    }
-    onTimeChanged: advance()
-    Component.onCompleted: advance()
-
-    // ------------------------------------------------------------ the void
-    environment: SceneEnvironment {
-        backgroundMode: SceneEnvironment.Color
-        clearColor: "black"
-        antialiasingMode: SceneEnvironment.MSAA
-        antialiasingQuality: SceneEnvironment.High
-        tonemapMode: SceneEnvironment.TonemapModeNone
-    }
-
-    camera: cam
-    PerspectiveCamera {
-        id: cam
-        fieldOfView: 70
-        clipNear: 0.05
-        clipFar: 80
-    }
-
-    // --------------------------------------------------------- the meshes
-    // A grid, `along` by `around` quads. UV0.x runs 0..1 along a pipe (or
-    // pole to pole on a sphere), UV0.y 0..1 round it. The positions are only
-    // a rough extent: wall.vert puts the vertices in place.
-    readonly property int along: 192
-    readonly property int around: 64
-
-    ProceduralMesh {
-        id: grid
-        Component.onCompleted: {
-            const pos = [], uv = [], idx = [];
-            const na = scene.along, nr = scene.around;
-            for (let i = 0; i <= na; i++) {
-                for (let j = 0; j <= nr; j++) {
-                    const a = j / nr * 2 * Math.PI;
-                    pos.push(Qt.vector3d(Math.cos(a), Math.sin(a), -i / na * 20));
-                    uv.push(Qt.vector2d(i / na, j / nr));
+        // Hand the segments and junctions to the slots: those starting within
+        // 60 units (past that it's all fog).
+        function publish(D) {
+            const t = [], h = [];
+            for (const seg of net.chain) {
+                if (seg.start > D + 60) break;
+                t.push(seg);
+                if (seg.endHub) {
+                    h.push(seg.endHub);
+                    for (const stub of seg.endHub.stubs) t.push(stub);
                 }
             }
-            for (let i = 0; i < na; i++) {
-                for (let j = 0; j < nr; j++) {
-                    const a = i * (nr + 1) + j, b = a + nr + 1;
-                    idx.push(a, b, a + 1, a + 1, b, b + 1);
+            if (t.length > tubeSlots) console.warn("cables: more pipes than slots:", t.length);
+            if (h.length > hubSlots) console.warn("cables: more junctions than slots:", h.length);
+            tubes = t;
+            hubs = h;
+        }
+
+        // Where the path is at distance D, absolute.
+        function pathAt(D) {
+            const chain = net.chain;
+            let seg = chain[0];
+            for (const c of chain) if (c.start <= D) seg = c;
+            return segPoint(seg, Math.max(0, Math.min(seg.len, D - seg.start)));
+        }
+
+        function local(p) { return Qt.vector3d(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]); }
+
+        function advance() {
+            const D = speed * time;
+            if (!net || D < net.chain[0].start || D > net.chain[net.chain.length - 1].start + 200)
+                rebuild(D);
+            else
+                grow(D);
+
+            // The pipe the camera is in sets the origin.
+            let cur = net.chain[0];
+            for (const c of net.chain) if (c.start <= D) cur = c;
+            if (net.current !== cur) {
+                net.current = cur;
+                origin = cur.p0;
+            }
+
+            // The camera rides exactly on the centre line (rounded through the
+            // junctions, see cameraPath) and faces the way it moves, so it only
+            // ever moves forward: nothing pushes it up, down or sideways. Its
+            // up vector is carried along, kept square to the heading; the
+            // ship's own roll goes on top.
+            const pos = cameraPath(D);
+            const F = headingAt(D);
+            const up0 = perpTo(net.up, F);
+            net.up = up0;
+            const right0 = norm(cross(F, up0));
+            planRoll(D, F);
+
+            // The spin: planned ahead as keyframes (see planRoll), read off here.
+            const spin = rollAt(D);
+            const up = add(mul(up0, Math.cos(spin)), mul(right0, Math.sin(spin)));
+            const right = norm(cross(F, up));
+
+            cam.position = local(pos);
+            cam.rotation = basisQuat(right, up, mul(F, -1));
+            swayCockpit(F, up, right);
+        }
+
+        // The line the camera rides at distance D, absolute: the pipes' centre
+        // line, except through a junction, where it comes in along one arm and
+        // leaves along another. There it takes a curve from cornerCut units
+        // before the centre to cornerCut after, whose heading eases round from
+        // the one arm to the other (smootherstep), so the turn rate starts and
+        // ends at nothing. It's the heading integrated, its length set so it
+        // ends exactly on the outgoing arm (the curve is symmetric about the
+        // centre, so the sideways parts cancel). It's a little shorter than the
+        // 2 * cornerCut of path it stands for, so the camera eases off by up to
+        // 4% round it. It stays within 0.25 of the pipes' axes.
+        function cameraPath(D) {
+            const c = junctionCurve(D);
+            if (!c) return pathAt(D);
+            const n = 24;
+            let sx = 0, sy = 0;
+            for (let i = 0; i < n; i++) {
+                const a = c.theta * smoother((i + 0.5) / n * c.u);
+                sx += Math.cos(a);
+                sy += Math.sin(a);
+            }
+            const k = c.length * c.u / n;
+            return add(c.start, add(mul(c.dIn, sx * k), mul(c.side, sy * k)));
+        }
+
+        // The camera line's exact direction at D, inside a junction's curve.
+        function curveHeading(c) {
+            const a = c.theta * smoother(c.u);
+            return add(mul(c.dIn, Math.cos(a)), mul(c.side, Math.sin(a)));
+        }
+
+        function smoother(t) { return t * t * t * (t * (6 * t - 15) + 10); }
+
+        // The junction curve D is on, if any: where it starts, the turn (theta,
+        // in the plane of dIn and side), its length and how far along D is (u).
+        function junctionCurve(D) {
+            for (const seg of net.chain) {
+                if (!seg.endHub) continue;
+                const J = seg.start + seg.len;
+                if (Math.abs(D - J) >= cornerCut) continue;
+                const hub = seg.endHub;
+                if (!hub.curve) {
+                    const dIn = mul(hub.arms[0], -1), dOut = hub.arms[hub.taken];
+                    const theta = Math.acos(Math.max(-1, Math.min(1, dot(dIn, dOut))));
+                    // Mean of cos(heading - theta/2) over the curve: the length
+                    // that brings it out on the bisector at the right distance.
+                    let m = 0;
+                    for (let i = 0; i < 64; i++) m += Math.cos(theta * smoother((i + 0.5) / 64) - theta / 2);
+                    m /= 64;
+                    hub.curve = { dIn: dIn, side: perpTo(dOut, dIn), theta: theta,
+                                  start: sub(hub.pos, mul(dIn, cornerCut)),
+                                  length: 2 * cornerCut * Math.cos(theta / 2) / m };
+                }
+                const c = hub.curve;
+                return { dIn: c.dIn, side: c.side, theta: c.theta, start: c.start,
+                         length: c.length, u: (D - J + cornerCut) / (2 * cornerCut) };
+            }
+            return null;
+        }
+
+        // The camera line's direction at distance D: exact through a junction,
+        // and along a pipe blurred a little (Gaussian, sigma `smoothing`) to
+        // soften where its straight ends meet its bend.
+        function headingAt(D) {
+            const c = junctionCurve(D);
+            if (c) return curveHeading(c);
+            let d = [0, 0, 0];
+            for (let i = -4; i <= 4; i++) {
+                const x = i / 2;                      // in sigmas
+                const at = D + x * smoothing;
+                d = add(d, mul(sub(pathAt(at + 0.1), pathAt(at - 0.1)), Math.exp(-0.5 * x * x)));
+            }
+            return norm(d);
+        }
+
+        // How fast the ship spins about its own axis, given no turns to time
+        // it for: rollSpeed * (1 + rollVariation * sin(f t + phase)). The
+        // direction is picked per seed.
+        function rollDirection() { return Math.floor(seed) % 2 === 0 ? 1 : -1; }
+        function rollPace(t) {
+            return rollSpeed * (1 + rollVariation * Math.sin(0.06 * t + seed * 1.7));
+        }
+
+        function posMod(a, m) { return a - m * Math.floor(a / m); }
+
+        // The turns along the path, in order, each at the distance where the
+        // ship should be lined up for it: the middle of a bend; the centre of
+        // a junction, or where its flair roll ends if it has one.
+        function turnsAhead() {
+            const out = [];
+            for (const seg of net.chain) {
+                if (seg.bend && !seg.bend.skip)
+                    out.push({ turn: seg.bend, at: seg.start + seg.leadA + seg.bezLen / 2 });
+                if (seg.endHub) {
+                    const t = seg.endHub.turn;
+                    out.push({ turn: t, at: seg.start + seg.len + (t.extraRoll ? t.flairEnd : 0) });
                 }
             }
-            positions = pos;
-            uv0s = uv;
-            indexes = idx;
+            return out;
         }
-    }
 
-    // An empty slot's values.
-    readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
-                                     sOffset: 0, startArm: -1, u: tubeUniforms({
-        b: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]], d0: [0, 0, 1], d1: [0, 0, 1],
-        up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
-    readonly property var noHub: ({ pos: [0, 0, 0], u: { arms: armUniforms([]) } })
+        // The roll keyframes: { at: distance, roll: unwrapped angle (from the
+        // carried-along up vector towards right), hold: slowed there }. The
+        // first is wherever the ship is when the network is (re)built.
+        //
+        // Each turn's key is the roll that puts its inside straight above or
+        // below the ship (any multiple of pi apart), and of those the one on
+        // ahead in the spin direction that's nearest what spinning at rollPace
+        // since the last key would give: so it always spins the same way, at
+        // about its own pace, and hits every turn lined up. A flair adds a
+        // half turn more. A bend it would have to roll faster than maxRollRate
+        // to make is let go by (and so, if a junction needs more time, is the
+        // bend before it). Where there's no turn for a long way, plain keys
+        // keep it spinning at its pace.
+        function planRoll(D, F) {
+            const keys = net.keys;
+            if (keys.length === 0) {
+                keys.push({ at: D, roll: posMod(seed * 2.39, 2 * Math.PI), hold: false });
+                // Its own random stream, so reversing doesn't change the pipes.
+                net.rk = rng(seed + 7.31);
+                net.dir = rollDirection();
+                net.sinceReverse = 0;
+            }
+            const turns = turnsAhead();
+            const horizon = net.chain[net.chain.length - 1].start + net.chain[net.chain.length - 1].len - 5;
+            // Enough keys to read the roll (and its slope) a while ahead.
+            while (keys[keys.length - 1].at < D + 30) {
+                const last = keys[keys.length - 1];
+                let next = null;
+                for (const t of turns) if (!t.turn.skip && t.at > last.at + 1) { next = t; break; }
+                const dir = net.dir;
+                const paceStep = (at) => rollPace((last.at + at) / 2 / speed) * (at - last.at) / speed;
+                if (!next || next.at - last.at > 24) {
+                    const at = Math.min(last.at + 12, horizon);
+                    if (at <= last.at + 1) break;
+                    keys.push({ at: at, roll: last.roll + dir * paceStep(at), hold: false });
+                    continue;
+                }
+                // The camera's frame at the turn: carry the up vector along
+                // from here, the way advance() will.
+                let up = net.up, Fk = F;
+                for (let d = D; d < next.at; d += 0.5) {
+                    Fk = headingAt(Math.min(d + 0.5, next.at));
+                    up = perpTo(up, Fk);
+                }
+                const right = norm(cross(Fk, up));
+                const v = perpTo(next.turn.dir, Fk);
+                const target = Math.atan2(dot(v, right), dot(v, up));
+                // Now and then turn the spin round here (the cubic eases it to
+                // a stop at this key and away the other way). Decided once per
+                // turn, so a retry below doesn't roll again.
+                if (next.turn.reverse === undefined)
+                    next.turn.reverse = !next.turn.extraRoll && net.sinceReverse >= 2
+                                        && net.rk() < reverseChance;
+                const kdir = next.turn.reverse ? -dir : dir;
+                // Ahead of the last key, the way it spins, by 0 .. pi.
+                const step0 = posMod(kdir * (target - last.roll), Math.PI);
+                const want = paceStep(next.at);
+                let k = Math.max(0, Math.round((want - step0) / Math.PI));
+                if (next.turn.extraRoll) k += 1;
+                const step = step0 + k * Math.PI;
+                const rate = step / ((next.at - last.at) / speed);
+                if (rate > (next.turn.extraRoll ? maxFlairRate : maxRollRate)) {
+                    // Too quick. A bend: let it go by. A junction (always lined
+                    // up for): let the bend before it go by instead, for more
+                    // time; failing that drop its flair; failing that, roll
+                    // quicker.
+                    if (!next.turn.junction) {
+                        next.turn.skip = true;
+                        continue;
+                    }
+                    // (The curve either side of a key depends on it, so only
+                    // while the key two before is still ahead.)
+                    if (last.turn && !last.turn.junction && keys.length >= 3
+                            && keys[keys.length - 3].at > D) {
+                        last.turn.skip = true;
+                        keys.pop();
+                        net.dir = last.dirBefore;
+                        net.sinceReverse = last.sinceBefore;
+                        continue;
+                    }
+                    if (next.turn.extraRoll) {
+                        next.turn.extraRoll = 0;
+                        continue;
+                    }
+                }
+                keys.push({ at: next.at, roll: last.roll + kdir * step, hold: true, turn: next.turn,
+                            dirBefore: net.dir, sinceBefore: net.sinceReverse });
+                net.dir = kdir;
+                net.sinceReverse = next.turn.reverse ? 0 : net.sinceReverse + 1;
+            }
+            while (keys.length > 3 && keys[1].at < D - 30) keys.shift();
+        }
 
-    // ---------------------------------------------------------- the pipes
-    Repeater3D {
-        model: scene.tubeSlots
+        // The roll at D: a monotone cubic through the keys (it never
+        // overshoots or turns back), slowed to turnHold of its pace at a turn.
+        function rollAt(D) {
+            const k = net.keys;
+            if (k.length < 2) return k.length ? k[0].roll : 0;
+            let i = 0;
+            while (i < k.length - 2 && k[i + 1].at <= D) i++;
+            const slope = (a) => (k[a + 1].roll - k[a].roll) / (k[a + 1].at - k[a].at);
+            const tangent = (j) => {
+                let m;
+                if (j === 0) m = slope(0);
+                else if (j === k.length - 1) m = slope(j - 1);
+                else {
+                    const s0 = slope(j - 1), s1 = slope(j);
+                    m = s0 * s1 <= 0 ? 0 : 2 / (1 / s0 + 1 / s1);
+                }
+                return k[j].hold ? m * turnHold : m;
+            };
+            const h = k[i + 1].at - k[i].at;
+            const t = Math.max(0, Math.min(1, (D - k[i].at) / h));
+            const t2 = t * t, t3 = t2 * t;
+            return (2 * t3 - 3 * t2 + 1) * k[i].roll + (t3 - 2 * t2 + t) * h * tangent(i)
+                 + (-2 * t3 + 3 * t2) * k[i + 1].roll + (t3 - t2) * h * tangent(i + 1);
+        }
 
-        Model {
-            id: tube
-            required property int index
-            readonly property bool used: index < scene.tubes.length
-            readonly property var t: used ? scene.tubes[index] : scene.noTube
-            visible: used
-            position: { scene.origin; return scene.local(t.p0); }
-            geometry: grid
-            materials: CustomMaterial {
-                shadingMode: CustomMaterial.Unshaded
-                cullMode: Material.NoCulling
-                vertexShader: Qt.resolvedUrl("wall.vert") + "?rev=" + scene.revision
-                fragmentShader: Qt.resolvedUrl("wall.frag") + "?rev=" + scene.revision
+        // The cockpit has weight: it drifts the way the ship turns (up as it
+        // pitches up, right as it yaws right, tilting with its roll), as if the
+        // view lagged the ship a little, and settles back on a spring. Its
+        // offsets go to the Image over the view, in screen heights and degrees.
+        property real cockpitX: 0
+        property real cockpitY: 0
+        property real cockpitRot: 0
+        function swayCockpit(F, up, right) {
+            const c = net.cockpit || (net.cockpit = { x: [0, 0, 0], v: [0, 0, 0] });
+            const dt = c.time === undefined ? 0 : Math.max(0, Math.min(0.1, time - c.time));
+            let target = [0, 0, 0];
+            if (dt > 0 && c.F) {
+                const dF = sub(F, c.F), dU = sub(up, c.up);
+                target = [root.cockpitShift * dot(dF, right) / dt,     // yaw: right
+                          -root.cockpitShift * dot(dF, up) / dt,       // pitch: up (screen y is down)
+                          root.cockpitTilt * dot(dU, right) / dt];     // roll
+            }
+            c.time = time; c.F = F; c.up = up;
+            // Critically damped spring towards the target.
+            const k = root.cockpitSpring;
+            for (let i = 0; i < 3; i++) {
+                c.v[i] += dt * (k * k * (target[i] - c.x[i]) - 2 * k * c.v[i]);
+                c.x[i] += dt * c.v[i];
+            }
+            cockpitX = c.x[0];
+            cockpitY = c.x[1];
+            cockpitRot = c.x[2];
+        }
 
-                property real isHub: 0
-                property real tubeRadius: scene.tubeRadius
-                property real hubRadius: scene.hubRadius
-                property real leadLen: scene.lead
-                property real tubeLen: tube.t.len
-                property real leadA: tube.t.leadA
-                property real leadB: tube.t.leadB
-                property real bezLen: tube.t.bezLen
-                property vector3d b0: tube.t.u.b0
-                property vector3d b1: tube.t.u.b1
-                property vector3d b2: tube.t.u.b2
-                property vector3d b3: tube.t.u.b3
-                property vector3d d0: tube.t.u.d0
-                property vector3d d1: tube.t.u.d1
-                property vector3d refUp: tube.t.u.refUp
-                property vector3d endPos: tube.t.u.endPos
-                property real sOffset: tube.t.sOffset
+        // The rotation taking the camera's axes (x right, y up, z back) to X, Y, Z.
+        function basisQuat(X, Y, Z) {
+            const m00 = X[0], m01 = Y[0], m02 = Z[0];
+            const m10 = X[1], m11 = Y[1], m12 = Z[1];
+            const m20 = X[2], m21 = Y[2], m22 = Z[2];
+            const tr = m00 + m11 + m22;
+            let w, x, y, z;
+            if (tr > 0) {
+                const s = 0.5 / Math.sqrt(tr + 1);
+                w = 0.25 / s; x = (m21 - m12) * s; y = (m02 - m20) * s; z = (m10 - m01) * s;
+            } else if (m00 > m11 && m00 > m22) {
+                const s = 2 * Math.sqrt(1 + m00 - m11 - m22);
+                w = (m21 - m12) / s; x = 0.25 * s; y = (m01 + m10) / s; z = (m02 + m20) / s;
+            } else if (m11 > m22) {
+                const s = 2 * Math.sqrt(1 + m11 - m00 - m22);
+                w = (m02 - m20) / s; x = (m01 + m10) / s; y = 0.25 * s; z = (m12 + m21) / s;
+            } else {
+                const s = 2 * Math.sqrt(1 + m22 - m00 - m11);
+                w = (m10 - m01) / s; x = (m02 + m20) / s; y = (m12 + m21) / s; z = 0.25 * s;
+            }
+            return Qt.quaternion(w, x, y, z);
+        }
 
-                // The junction at each end (w = 0: none) and its arms.
-                property vector4d hubA: tube.t.u.hubA
-                property vector4d armA0: tube.t.u.armsA[0]
-                property vector4d armA1: tube.t.u.armsA[1]
-                property vector4d armA2: tube.t.u.armsA[2]
-                property vector4d armA3: tube.t.u.armsA[3]
-                property vector4d armA4: tube.t.u.armsA[4]
-                property real ownArmA: tube.t.startArm
-                property vector4d hubB: tube.t.u.hubB
-                property vector4d armB0: tube.t.u.armsB[0]
-                property vector4d armB1: tube.t.u.armsB[1]
-                property vector4d armB2: tube.t.u.armsB[2]
-                property vector4d armB3: tube.t.u.armsB[3]
-                property vector4d armB4: tube.t.u.armsB[4]
-                property real ownArmB: 0
+        // Energy pulses: how far they've moved, wrapped (double precision here).
+        readonly property real flow: (flowSpeed * time) % wrapLength
 
-                property real flow: scene.flow
-                property real fogDensity: scene.fogDensity
-                property real intro: scene.intro
+        function roll() {
+            root.seed = Math.random() * 1000;
+            net = null;
+            advance();
+        }
+        onTimeChanged: advance()
+        Component.onCompleted: advance()
+
+        // ------------------------------------------------------------ the void
+        environment: SceneEnvironment {
+            backgroundMode: SceneEnvironment.Color
+            clearColor: "black"
+            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingQuality: SceneEnvironment.High
+            tonemapMode: SceneEnvironment.TonemapModeNone
+        }
+
+        camera: cam
+        PerspectiveCamera {
+            id: cam
+            // viewAngle over the screen's height, so over the taller view.
+            fieldOfView: 2 * Math.atan(Math.tan(root.viewAngle * Math.PI / 360)
+                                       * scene.height / Math.max(1, root.height)) * 180 / Math.PI
+            clipNear: 0.05
+            clipFar: 80
+        }
+
+        // --------------------------------------------------------- the meshes
+        // A grid, `along` by `around` quads. UV0.x runs 0..1 along a pipe (or
+        // pole to pole on a sphere), UV0.y 0..1 round it. The positions are only
+        // a rough extent: wall.vert puts the vertices in place.
+        readonly property int along: 192
+        readonly property int around: 64
+
+        ProceduralMesh {
+            id: grid
+            Component.onCompleted: {
+                const pos = [], uv = [], idx = [];
+                const na = scene.along, nr = scene.around;
+                for (let i = 0; i <= na; i++) {
+                    for (let j = 0; j <= nr; j++) {
+                        const a = j / nr * 2 * Math.PI;
+                        pos.push(Qt.vector3d(Math.cos(a), Math.sin(a), -i / na * 20));
+                        uv.push(Qt.vector2d(i / na, j / nr));
+                    }
+                }
+                for (let i = 0; i < na; i++) {
+                    for (let j = 0; j < nr; j++) {
+                        const a = i * (nr + 1) + j, b = a + nr + 1;
+                        idx.push(a, b, a + 1, a + 1, b, b + 1);
+                    }
+                }
+                positions = pos;
+                uv0s = uv;
+                indexes = idx;
+            }
+        }
+
+        // An empty slot's values.
+        readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
+                                         sOffset: 0, startArm: -1, u: tubeUniforms({
+            b: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]], d0: [0, 0, 1], d1: [0, 0, 1],
+            up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
+        readonly property var noHub: ({ pos: [0, 0, 0], u: { arms: armUniforms([]) } })
+
+        // ---------------------------------------------------------- the pipes
+        Repeater3D {
+            model: scene.tubeSlots
+
+            Model {
+                id: tube
+                required property int index
+                readonly property bool used: index < scene.tubes.length
+                readonly property var t: used ? scene.tubes[index] : scene.noTube
+                visible: used
+                position: { scene.origin; return scene.local(t.p0); }
+                geometry: grid
+                materials: CustomMaterial {
+                    shadingMode: CustomMaterial.Unshaded
+                    cullMode: Material.NoCulling
+                    vertexShader: Qt.resolvedUrl("wall.vert") + "?rev=" + scene.revision
+                    fragmentShader: Qt.resolvedUrl("wall.frag") + "?rev=" + scene.revision
+
+                    property real isHub: 0
+                    property real tubeRadius: scene.tubeRadius
+                    property real hubRadius: scene.hubRadius
+                    property real leadLen: scene.lead
+                    property real tubeLen: tube.t.len
+                    property real leadA: tube.t.leadA
+                    property real leadB: tube.t.leadB
+                    property real bezLen: tube.t.bezLen
+                    property vector3d b0: tube.t.u.b0
+                    property vector3d b1: tube.t.u.b1
+                    property vector3d b2: tube.t.u.b2
+                    property vector3d b3: tube.t.u.b3
+                    property vector3d d0: tube.t.u.d0
+                    property vector3d d1: tube.t.u.d1
+                    property vector3d refUp: tube.t.u.refUp
+                    property vector3d endPos: tube.t.u.endPos
+                    property real sOffset: tube.t.sOffset
+
+                    // The junction at each end (w = 0: none) and its arms.
+                    property vector4d hubA: tube.t.u.hubA
+                    property vector4d armA0: tube.t.u.armsA[0]
+                    property vector4d armA1: tube.t.u.armsA[1]
+                    property vector4d armA2: tube.t.u.armsA[2]
+                    property vector4d armA3: tube.t.u.armsA[3]
+                    property vector4d armA4: tube.t.u.armsA[4]
+                    property real ownArmA: tube.t.startArm
+                    property vector4d hubB: tube.t.u.hubB
+                    property vector4d armB0: tube.t.u.armsB[0]
+                    property vector4d armB1: tube.t.u.armsB[1]
+                    property vector4d armB2: tube.t.u.armsB[2]
+                    property vector4d armB3: tube.t.u.armsB[3]
+                    property vector4d armB4: tube.t.u.armsB[4]
+                    property real ownArmB: 0
+
+                    property real flow: scene.flow
+                    property real fogDensity: scene.fogDensity
+                    property real intro: scene.intro
+                }
+            }
+        }
+
+        // ------------------------------------------------------- the junctions
+        Repeater3D {
+            model: scene.hubSlots
+
+            Model {
+                id: hub
+                required property int index
+                readonly property bool used: index < scene.hubs.length
+                readonly property var h: used ? scene.hubs[index] : scene.noHub
+                visible: used
+                position: { scene.origin; return scene.local(h.pos); }
+                geometry: grid
+                materials: CustomMaterial {
+                    shadingMode: CustomMaterial.Unshaded
+                    cullMode: Material.NoCulling
+                    vertexShader: Qt.resolvedUrl("wall.vert") + "?rev=" + scene.revision
+                    fragmentShader: Qt.resolvedUrl("wall.frag") + "?rev=" + scene.revision
+
+                    property real isHub: 1
+                    property real tubeRadius: scene.tubeRadius
+                    property real hubRadius: scene.hubRadius
+                    property real leadLen: scene.lead
+                    property real tubeLen: 1
+                    property real leadA: 0
+                    property real leadB: 0
+                    property real bezLen: 1
+                    property vector3d b0: Qt.vector3d(0, 0, 0)
+                    property vector3d b1: Qt.vector3d(0, 0, 0)
+                    property vector3d b2: Qt.vector3d(0, 0, 0)
+                    property vector3d b3: Qt.vector3d(0, 0, 1)
+                    property vector3d d0: Qt.vector3d(0, 0, 1)
+                    property vector3d d1: Qt.vector3d(0, 0, 1)
+                    property vector3d refUp: Qt.vector3d(0, 1, 0)
+                    property vector3d endPos: Qt.vector3d(0, 0, 1)
+                    property real sOffset: 0
+
+                    property vector4d hubA: Qt.vector4d(0, 0, 0, 1)
+                    property vector4d armA0: hub.h.u.arms[0]
+                    property vector4d armA1: hub.h.u.arms[1]
+                    property vector4d armA2: hub.h.u.arms[2]
+                    property vector4d armA3: hub.h.u.arms[3]
+                    property vector4d armA4: hub.h.u.arms[4]
+                    property real ownArmA: -1
+                    property vector4d hubB: Qt.vector4d(0, 0, 0, 0)
+                    property vector4d armB0: Qt.vector4d(0, 0, 1, 0)
+                    property vector4d armB1: Qt.vector4d(0, 0, 1, 0)
+                    property vector4d armB2: Qt.vector4d(0, 0, 1, 0)
+                    property vector4d armB3: Qt.vector4d(0, 0, 1, 0)
+                    property vector4d armB4: Qt.vector4d(0, 0, 1, 0)
+                    property real ownArmB: -1
+
+                    property real flow: scene.flow
+                    property real fogDensity: scene.fogDensity
+                    property real intro: scene.intro
+                }
             }
         }
     }
 
-    // ------------------------------------------------------- the junctions
-    Repeater3D {
-        model: scene.hubSlots
-
-        Model {
-            id: hub
-            required property int index
-            readonly property bool used: index < scene.hubs.length
-            readonly property var h: used ? scene.hubs[index] : scene.noHub
-            visible: used
-            position: { scene.origin; return scene.local(h.pos); }
-            geometry: grid
-            materials: CustomMaterial {
-                shadingMode: CustomMaterial.Unshaded
-                cullMode: Material.NoCulling
-                vertexShader: Qt.resolvedUrl("wall.vert") + "?rev=" + scene.revision
-                fragmentShader: Qt.resolvedUrl("wall.frag") + "?rev=" + scene.revision
-
-                property real isHub: 1
-                property real tubeRadius: scene.tubeRadius
-                property real hubRadius: scene.hubRadius
-                property real leadLen: scene.lead
-                property real tubeLen: 1
-                property real leadA: 0
-                property real leadB: 0
-                property real bezLen: 1
-                property vector3d b0: Qt.vector3d(0, 0, 0)
-                property vector3d b1: Qt.vector3d(0, 0, 0)
-                property vector3d b2: Qt.vector3d(0, 0, 0)
-                property vector3d b3: Qt.vector3d(0, 0, 1)
-                property vector3d d0: Qt.vector3d(0, 0, 1)
-                property vector3d d1: Qt.vector3d(0, 0, 1)
-                property vector3d refUp: Qt.vector3d(0, 1, 0)
-                property vector3d endPos: Qt.vector3d(0, 0, 1)
-                property real sOffset: 0
-
-                property vector4d hubA: Qt.vector4d(0, 0, 0, 1)
-                property vector4d armA0: hub.h.u.arms[0]
-                property vector4d armA1: hub.h.u.arms[1]
-                property vector4d armA2: hub.h.u.arms[2]
-                property vector4d armA3: hub.h.u.arms[3]
-                property vector4d armA4: hub.h.u.arms[4]
-                property real ownArmA: -1
-                property vector4d hubB: Qt.vector4d(0, 0, 0, 0)
-                property vector4d armB0: Qt.vector4d(0, 0, 1, 0)
-                property vector4d armB1: Qt.vector4d(0, 0, 1, 0)
-                property vector4d armB2: Qt.vector4d(0, 0, 1, 0)
-                property vector4d armB3: Qt.vector4d(0, 0, 1, 0)
-                property vector4d armB4: Qt.vector4d(0, 0, 1, 0)
-                property real ownArmB: -1
-
-                property real flow: scene.flow
-                property real fogDensity: scene.fogDensity
-                property real intro: scene.intro
-            }
+    // Over the view: the cockpit, looking out through its windows. It
+    // tilts about the windscreen's middle.
+    Image {
+        id: cockpit
+        source: Qt.resolvedUrl("cockpit.png")
+        width: implicitWidth * root.imageScale
+        height: implicitHeight * root.imageScale
+        x: (parent.width - width) / 2 + scene.cockpitX * parent.height
+        y: root.cockpitTop + scene.cockpitY * parent.height
+        transform: Rotation {
+            origin.x: cockpit.width / 2
+            origin.y: root.windowY - root.cockpitTop
+            angle: scene.cockpitRot
         }
+        smooth: true
+        mipmap: true
+        opacity: root.intro
     }
 }

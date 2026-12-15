@@ -9,7 +9,7 @@
 // none), skipping its own arm. A junction's sphere is drawn with hubA as
 // itself and ownArmA = -1.
 //
-// Shading (a first go, to get the pipe look right): dark steel lit by a
+// Shading (a first go, to get the pipe look right): black steel lit by a
 // light at the camera, grooved rings at panel joints, and energy stripes
 // running along the pipe in recessed channels, with pulses flowing down
 // them. Rims glow where a pipe opens into a chamber. Everything fades into
@@ -22,7 +22,7 @@ VARYING vec2 vWall;
 
 const vec3 BLUE  = vec3(0.149, 0.733, 0.851);   // #26BBD9
 const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
-const vec3 STEEL = vec3(0.060, 0.068, 0.085);
+const vec3 STEEL = vec3(0.010, 0.011, 0.014);  // near black
 
 const float STRIPES = 6.0;       // round the pipe
 const float RING_SPACING = 1.5;  // panel joints; divides Scene.qml's wrapLength
@@ -89,7 +89,7 @@ void MAIN()
     float diffuse = ndv * fall;
     float spec = pow(ndv, 24.0) * fall;
 
-    vec3 col = STEEL * (0.12 + 1.5 * diffuse) + vec3(0.35, 0.40, 0.48) * 0.12 * spec;
+    vec3 col = STEEL * (0.12 + 1.5 * diffuse) + vec3(0.35, 0.40, 0.48) * 0.04 * spec;
     vec3 glow = vec3(0.0);
 
     if (isHub < 0.5) {
