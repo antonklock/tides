@@ -37,8 +37,8 @@ vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
     float key = max(nl, 0.0);
     float fres = pow(1.0 - max(dot(N, V), 0.0), 6.0);
     float near = 1.0 / (1.0 + 0.05 * dist * dist);
-    return base * (0.01 + 0.8 * key * near) * ao
-         + SHEEN * fres * (0.01 + 1.6 * key) * rimK * (0.25 + 0.75 * near) * ao;
+    return base * (0.001 + 0.25 * key * near) * ao
+         + SHEEN * fres * 0.7 * key * rimK * (0.25 + 0.75 * near) * ao;
 }
 const float PULSE_SPACING = 8.0;                 // divides Scene.qml's wrapLength
 
@@ -87,6 +87,61 @@ float bands(float x, float step, float w, float soft)
 {
     float d = abs(fract(x / step + 0.5) - 0.5) * step;
     return 1.0 - smoothstep(w, w + soft, d);
+}
+
+// Small pipes laid over a surface, as a height (world units): p is the
+// surface unrolled (world units), L how far apart the pipes lie. In square
+// patches (9 pipes across) the pipes run one way or the other, or the
+// patch is a bare plate; side by side, of different thicknesses, a few
+// lanes empty, with clamps round them now and then. Where the next patch
+// along runs another way (or is bare), they dip into the surface.
+float smallPipes(vec2 p, float L, float seed)
+{
+    float C = 9.0 * L;
+    vec2 cell = floor(p / C), f = p / C - cell;
+    float r = hash3(vec3(cell, seed));
+    if (r > 0.75) return 0.0;                        // a bare plate
+    bool across = r < 0.3;
+    vec2 ahead = across ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
+    float rPrev = hash3(vec3(cell - ahead, seed)), rNext = hash3(vec3(cell + ahead, seed));
+    bool goesOnPrev = rPrev <= 0.75 && (rPrev < 0.3) == across;
+    bool goesOnNext = rNext <= 0.75 && (rNext < 0.3) == across;
+    float fa = across ? f.y : f.x;
+    float end = min(goesOnPrev ? 1.0 : fa, goesOnNext ? 1.0 : 1.0 - fa);
+    float dip = smoothstep(0.015, 0.09, end);
+
+    float along = across ? p.y : p.x, w = across ? p.x : p.y;
+    float lane = floor(w / L);
+    float lh = hash3(vec3(lane, across ? 1.0 : 0.0, seed + 3.1));
+    if (lh < 0.15) return 0.0;                       // an empty lane
+    float rr = L * 0.5 * mix(0.45, 0.95, fract(lh * 7.7));
+    float d = (fract(w / L) - 0.5) * L;
+    float h = sqrt(max(rr * rr - d * d, 0.0));
+    float pitch = L * (5.0 + 4.0 * floor(fract(lh * 3.1) * 3.0));
+    h += 0.4 * rr * bands(along + lh * 9.0, pitch, 0.12 * L, 0.08 * L) * step(abs(d), 1.15 * rr);
+    return h * dip;
+}
+
+// Tilts N by the small pipes over the surface at p (unrolled, world
+// units), k of their full slope. Their slope is found per pixel, from the
+// height itself either side along the surface's two directions (found from
+// how p and the position change across the screen), so even pipes a few
+// pixels wide shade smoothly.
+vec3 pipesBump(vec3 N, vec2 p, float L, float seed, float k)
+{
+    if (k <= 0.0) return N;
+    vec3 dwx = dFdx(vWorld), dwy = dFdy(vWorld);
+    vec2 dpx = dFdx(p), dpy = dFdy(p);
+    float det = dpx.x * dpy.y - dpx.y * dpy.x;
+    if (abs(det) < 1e-12) return N;
+    vec3 Tu = (dwx * dpy.y - dwy * dpx.y) / det;      // the position's change per unit of p.x
+    vec3 Tv = (dwy * dpx.x - dwx * dpy.x) / det;      // and of p.y
+    float e = 0.04 * L;
+    float h0 = smallPipes(p, L, seed);
+    float gu = (smallPipes(p + vec2(e, 0.0), L, seed) - h0) / e;
+    float gv = (smallPipes(p + vec2(0.0, e), L, seed) - h0) / e;
+    vec3 g = gu * Tu / max(dot(Tu, Tu), 1e-12) + gv * Tv / max(dot(Tv, Tv), 1e-12);
+    return normalize(N - 0.45 * k * g);   // gentler than their true slope: relief, not lines of light
 }
 
 // A building's face, as a height: on its sides, ledges between floors,
@@ -158,7 +213,7 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
                       * (fogNear + 2.0 * max(t - fogStart, 0.0) / (fogRange * fogRange));
         float a = exp(-max(density, 0.0) * dt);
         // Near the ship the fog mostly veils; its glow builds with distance.
-        S += T * (1.0 - a) * light * mix(0.12, 1.0, smoothstep(3.0, 16.0, t));
+        S += T * (1.0 - a) * light * mix(0.05, 1.0, smoothstep(3.0, 16.0, t));
         T *= a;
     }
     // Past the march, the plain fog takes the rest.
@@ -210,22 +265,75 @@ void MAIN()
         if (inJunction(vLocal, hubB, armB0, armB1, armB2, armB3, armB4, ownArmB)) discard;
     }
 
+    // A light cable ends inside its transfer station's terminal.
+    if (vLayer > 2.5 && vLayer < 3.5 && isHub < 0.5) {
+        float stop = sqrt(hubRadius * hubRadius - tubeRadius * tubeRadius) + 0.39;
+        if ((hubA.w > 0.5 && vS < stop) || (hubB.w > 0.5 && vS > tubeLen - stop)) discard;
+    }
+
     vec3 toCam = CAMERA_POSITION - vWorld;
     float dist = length(toCam);
     vec3 V = toCam / dist;
     vec3 N = normalize(vNormal);
     if (dot(N, V) < 0.0) N = -N;
     // Fine relief fades out as it gets smaller than a few pixels.
-    float detail = 1.0 - smoothstep(0.002, 0.007, length(fwidth(vWorld)));
+    float px = length(fwidth(vWorld));
+    float detail = 1.0 - smoothstep(0.002, 0.007, px);
+    // Small pipes fade out as they close to a pixel apart, and are gone at
+    // two thirds of one.
+    #define PIPES_FADE(L) (1.0 - smoothstep(0.5 * (L), 1.5 * (L), px))
     float ndv = max(dot(N, V), 0.0);
     float fall = 1.0 / (1.0 + 0.12 * dist * dist);
 
     vec3 col;
     vec3 glow = vec3(0.0);
-    if (vLayer > 4.5) {
+    if (vLayer > 8.5) {
+        // A transfer station (pipes.vert): its cable's colour and pulses.
+        float sub = floor(vKind.x + 0.5), n = vKind.y, c = vBox.y;
+        vec3 tint = mix(BLUE, GREEN, hash11(c + 7.0));
+        float ph = fract((vFlowS - flow) / PULSE_SPACING + hash11(c));
+        float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
+        vec3 metal = mix(0.004, 0.015, vTone) * BODY;
+        float ao = mix(0.25, 1.0, smoothstep(0.15, 0.45, vHeight));
+        if (sub < 0.5) {
+            // Boxes: bevelled, laid with small pipes.
+            bool roof = vFace.z > 0.5 && vFace.z < 1.5;
+            float edgeFade = 1.0 - smoothstep(0.01, 0.05, px);
+            N = bump(N, vWorld, bevel(vPanel, roof) * edgeFade);
+            N = pipesBump(N, vPanel.xy + c * 3.1 + n, 0.008, 41.0 + n, PIPES_FADE(0.008));
+            col = shade(metal, N, V, dist, ao, 0.6);
+            if (vBox.z > 0.5) {
+                // A mast: a light blinking at its tip.
+                float bp = fract(flow * 11.0 / 96.0 + vBox.z);
+                float blink = smoothstep(0.0, 0.04, bp) * smoothstep(0.22, 0.1, bp);
+                glow = vec3(1.0, 0.22, 0.1) * (0.1 + 2.0 * blink) * smoothstep(vBox.x - 0.02, vBox.x - 0.012, vFace.y);
+            } else if (n < 0.5 && vFace.z > 1.5) {
+                // The terminal's ends: the cable's intake, a ring of light
+                // round it, flaring as a pulse arrives.
+                float r = length(vec2(vFace.x, vFace.y - 0.36));
+                float ring = smoothstep(0.034, 0.03, r) * smoothstep(0.016, 0.02, r);
+                float core = smoothstep(0.018, 0.012, r);
+                glow = tint * (ring * (0.5 + 2.5 * pulse) + core * 1.2);
+            } else if (n < 0.5 && vFace.z < 0.5) {
+                // Its sides: a row of status lights.
+                float cell = floor(vFace.x / 0.018);
+                float lamp = step(abs(fract(vFace.x / 0.018) - 0.5), 0.2) * step(abs(vFace.y - 0.42), 0.004);
+                float on = step(hash3(vec3(cell, c, floor(fogTime * 1.3))), 0.6);
+                glow = mix(vec3(1.0, 0.72, 0.42), tint, step(0.5, hash3(vec3(cell, c, 5.0)))) * 0.7 * lamp * on;
+            }
+        } else {
+            // A tesla coil: a copper winding on a dark column.
+            float k = vFace.x;
+            bool wound = k > 3.5 && k < 11.5;
+            vec3 m = wound ? vec3(0.05, 0.022, 0.008) : metal;
+            if (wound) N = bump(N, vWorld, 0.002 * bands(vFace.y, 0.006, 0.0018, 0.0012) * detail);
+            col = shade(m, N, V, dist, ao, 0.6);
+        }
+    } else if (vLayer > 4.5) {
         // A collar: heavy dark metal, its clamps a shade lighter, with a
         // few small lights along its band.
         vec3 metal = mix(0.003, 0.014, vTone) * BODY;
+        N = pipesBump(N, vFace.xy, 0.012, 11.0 + vOwn, PIPES_FADE(0.012));
         col = shade(metal, N, V, dist, 1.0, 0.5);
         float n = floor(vFace.x / 0.11);
         float lamp = step(abs(fract(vFace.x / 0.11) - 0.5), 0.12)
@@ -244,19 +352,38 @@ void MAIN()
         // The city: dark metal, darker low down among the pipes. What
         // glows depends on what it is (pipes.vert's K_ kinds).
         float kind = floor(vKind.x + 0.5), part = vKind.y;
-        bool lathe = part > 4.5;
+        bool lathe = part > 7.5;
         bool roof = vFace.z > 0.5 && !lathe;
         vec3 metal = mix(0.005, 0.017, vTone) * BODY;
         float ao = mix(0.2, 1.0, smoothstep(0.1, 0.45, vHeight));
+        bool windows = kind == K_TOWER || kind == K_LOW;
         if (!lathe) {
             // Boxes: bevelled edges, and their faces' relief. Roofs keep
-            // their relief much farther off, fading out slowly.
-            float px = length(fwidth(vWorld));
+            // their relief much farther off, fading out slowly. Roofs and
+            // faces without windows are laid with small pipes.
             float roofDetail = 1.0 - smoothstep(0.006, 0.03, px);
             float edgeFade = 1.0 - smoothstep(0.01, 0.05, px);
-            float relief = buildingRelief(vPanel, roof, vBox.y, detail) * (roof ? 0.35 * roofDetail : detail)
-                         + bevel(vPanel, roof) * edgeFade;
+            float relief = bevel(vPanel, roof) * edgeFade;
+            if (roof)
+                relief += buildingRelief(vPanel, true, vBox.y, detail) * 0.35 * roofDetail;
+            else if (windows)
+                relief += buildingRelief(vPanel, false, vBox.y, detail) * detail;
             N = bump(N, vWorld, relief);
+            if (roof && (kind != K_RUNWAY || part > 0.5))
+                N = pipesBump(N, vPanel.xy + vBox.y * 7.0, 0.01, 21.0 + vBox.y, 0.6 * PIPES_FADE(0.01));
+            else if (!roof && !windows)
+                N = pipesBump(N, vFace.xy + vBox.y * 5.0, 0.008, 23.0 + part, PIPES_FADE(0.008));
+        } else {
+            // Lathes (chimneys, pyramids, shafts, tanks, dishes): small
+            // pipes, round and up.
+            vec2 p = vec2(vPanel.x * 6.2831853 * vPanel.y, vFace.y);
+            if (kind == K_STATION && vFace.x > 1.5 && vFace.x < 3.0) {
+                // A harvester's column: wound with coil, copper.
+                N = bump(N, vWorld, 0.0025 * bands(vFace.y, 0.009, 0.0025, 0.0018) * detail);
+                metal = vec3(0.05, 0.022, 0.008);
+            } else {
+                N = pipesBump(N, p + vBox.y * 3.0, 0.008, 27.0, PIPES_FADE(0.008));
+            }
         }
         col = shade(metal, N, V, dist, ao, roof ? 0.18 : 0.6);   // roofs glint less
 
@@ -324,7 +451,10 @@ void MAIN()
         // Bands round it now and then, flanges on the big ones.
         float relief = 0.004 * bands(vS + vTone * 3.0, 0.21, 0.006, 0.004)
                      + (vLayer < 0.5 ? 0.008 * bands(vS + vTone * 5.0, 0.9, 0.012, 0.006) : 0.0);
+        // Small pipes along (and round) it, finer on the thinner pipes.
+        float L = clamp(vPanel.z * 0.11, 0.004, 0.012);
         N = bump(N, vWorld, relief * detail);
+        N = pipesBump(N, vPanel.xy, L, 31.0 + vLayer + vTone * 13.0, PIPES_FADE(L));
         // Low down, among the other pipes, is shut in and dark; the tops
         // of the pipes higher up catch the light.
         float ao = mix(0.12, 1.0, smoothstep(0.0, 0.42, vHeight));

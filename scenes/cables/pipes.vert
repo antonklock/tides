@@ -354,6 +354,21 @@ vec2 latheProfile(float shape, float k, vec4 P)
     return vec2(0.31, 0.0);
 }
 
+// A tesla coil's profile at ring k of 16: (height, radius). A plinth, a
+// column wound with coil (rings 4 to 11), a neck and a torus on top.
+vec2 teslaProfile(float k)
+{
+    if (k < 0.5) return vec2(0.15, 0.042);
+    if (k < 1.5) return vec2(0.24, 0.042);
+    if (k < 2.5) return vec2(0.25, 0.03);
+    if (k < 3.5) return vec2(0.26, 0.012);
+    if (k < 11.5) return vec2(0.27 + (k - 4.0) * 0.016, mod(k, 2.0) < 0.5 ? 0.018 : 0.013);
+    if (k < 12.5) return vec2(0.40, 0.01);
+    if (k < 13.5) return vec2(0.41, 0.036);
+    if (k < 14.5) return vec2(0.432, 0.042);
+    return vec2(0.455, 0.0);
+}
+
 // The elbow from a cell's west side to its north side, in cell units from
 // the cell's middle: the point for ring k of 8, its direction, and how far
 // along it is (0..1, for the reducer).
@@ -391,6 +406,98 @@ void MAIN()
     float firstBlock = floor(sOffset / BLOCK);
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
+
+    if (layer > 8.5) {
+        // A transfer station, where light cable c ends at a junction (end
+        // INSTANCE_DATA.x: 0 the pipe's start, 1 its end). In the cable's
+        // frame: x along the pipe from just past the collar's seam, away
+        // from the junction; y round from the cable; z up off the wall.
+        float end = INSTANCE_DATA.x;
+        float c = NORMAL.z;
+        float n = slot;
+        float seam = sqrt(hubRadius * hubRadius - tubeRadius * tubeRadius);
+        float xs = end < 0.5 ? 1.0 : -1.0;
+        float aC = (c + 0.5) / 6.0 * 6.2831853;
+        vec3 key = vec3(c, end, 140.0 + hubSeed);
+        const float CZ = 0.36;             // the cable's height (and radius 0.016)
+
+        vec3 lp = vec3(0.0), ln = vec3(0.0, 0.0, 1.0);   // the point (x, y, z) and its normal
+        bool exists = true;
+        vFace = vec3(0.0);
+        vPanel = vec4(0.0);
+        vBox = vec3(0.0, c, 0.0);
+        float sub;
+
+        if (layer < 9.5) {
+            // Boxes: the terminal the cable runs into (0) and its cap (1),
+            // buttresses either side (2, 3), two masts on its roof (4, 5),
+            // and a crossbar on each (6, 7).
+            sub = 0.0;
+            vec3 lo, hi;
+            if (n < 0.5)      { lo = vec3(0.30, -0.07, 0.16); hi = vec3(0.48, 0.07, 0.47); }
+            else if (n < 1.5) { lo = vec3(0.29, -0.08, 0.47); hi = vec3(0.49, 0.08, 0.49); }
+            else if (n < 2.5) { lo = vec3(0.33, -0.115, 0.16); hi = vec3(0.45, -0.07, 0.34); }
+            else if (n < 3.5) { lo = vec3(0.33, 0.07, 0.16); hi = vec3(0.45, 0.115, 0.34); }
+            else if (n < 4.5) { lo = vec3(0.325, -0.05, 0.49); hi = vec3(0.335, -0.04, 0.62); }
+            else if (n < 5.5) { lo = vec3(0.445, 0.04, 0.49); hi = vec3(0.455, 0.05, 0.58); }
+            else if (n < 6.5) { lo = vec3(0.326, -0.085, 0.585); hi = vec3(0.334, -0.005, 0.592); }
+            else              { lo = vec3(0.446, 0.01, 0.55); hi = vec3(0.454, 0.08, 0.556); }
+            vec3 q, nq;
+            boxCorner(VERTEX.x, VERTEX.y, q, nq);
+            vec3 mid = 0.5 * (lo + hi), hw = 0.5 * (hi - lo);
+            lp = vec3(mid.xy + q.xy * hw.xy, mix(lo.z, hi.z, q.z));
+            ln = nq;
+            bool roof = VERTEX.y > 3.5, ends = VERTEX.y < 1.5;
+            vFace = vec3(ends ? lp.y : lp.x - mid.x, lp.z, roof ? 1.0 : (ends ? 2.0 : 0.0));
+            vPanel = roof ? vec4(lp.x - mid.x, lp.y - mid.y, hw.xy)
+                          : vec4(vFace.x, lp.z - lo.z, ends ? hw.y : hw.x, hi.z - lo.z);
+            vBox.x = hi.z;
+            if (n > 3.5 && n < 5.5) vBox.z = 1.0 + hash3(key + n);    // the masts blink
+        } else {
+            // A tesla coil beside the cable: a plinth, a wound column and a
+            // torus on top.
+            sub = 2.0;
+            float x = 0.73, y = (n < 0.5 ? -1.0 : 1.0) * 0.17;
+            float k = VERTEX.y;
+            vec2 pr = teslaProfile(k);
+            vec2 d = teslaProfile(min(k + 1.0, 15.0)) - teslaProfile(max(k - 1.0, 0.0));
+            float ph = VERTEX.x / VERTEX.z * 6.2831853;
+            vec2 dir = vec2(cos(ph), sin(ph));
+            lp = vec3(x + pr.y * dir.x, y + pr.y * dir.y, pr.x);
+            ln = normalize(vec3(dir * d.x, -d.y) + vec3(0.0, 0.0, 1e-4));
+            vFace = vec3(k, pr.x, 0.0);
+            vBox.z = n;
+        }
+
+        // Onto the wall, at this end.
+        float s = end < 0.5 ? seam + lp.x : tubeLen - seam - lp.x;
+        float a = aC + lp.y / (wallR - 0.4 * lp.z);
+        vec3 T, roundDir, radial;
+        vec3 pos = surface(s, a, lp.z, T, roundDir, radial);
+        vec3 wN = ln.x * xs * T + ln.y * roundDir - ln.z * radial;
+
+        vLocal = pos;
+        vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
+        vNormal = wN;
+        vS = s;
+        vFlowS = s + sOffset;
+        vTone = hash3(key + 5.0);
+        vLayer = 9.0;
+        vHeight = lp.z;
+        vOwn = -1.0;
+        vKind = vec2(sub, n);
+
+        // Too far off: judged from one point per station, so it goes
+        // whole (a triangle half gone would streak across the screen).
+        vec3 Tc, Rc, Oc;
+        vec3 at = surface(end < 0.5 ? seam + 0.5 : tubeLen - seam - 0.5, aC, 0.0, Tc, Rc, Oc);
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
+        bool hasHub = end < 0.5 ? hubA.w > 0.5 : hubB.w > 0.5;
+        bool gone = !exists || !hasHub || camDist > 30.0 || hub;
+        POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
+                        : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+        return;
+    }
 
     if (layer > 5.5 && layer < 7.5) {
         // A collar's fittings, in its arm's frame.
@@ -531,7 +638,7 @@ void MAIN()
         return;
     }
 
-    if (layer > 3.5 && (layer < 4.5 || layer > 7.5)) {
+    if (layer > 3.5 && (layer < 4.5 || (layer > 7.5 && layer < 8.5))) {
         // The city: what stands on lot (j, i), as boxes (layer 4, five
         // of them: which is NORMAL.y) and one lathe (layer 8). See plan()
         // for what goes where, and the kinds' shapes below.
@@ -546,7 +653,8 @@ void MAIN()
         vec3 Tc, Rc, Oc;
         vec3 atLot = surface(clamp(sAt, 0.0, wallLen), mid.y / wallR, 0.0, Tc, Rc, Oc);
         float camDist = length((INSTANCE_MODEL_MATRIX * vec4(atLot, 1.0)).xyz - CAMERA_POSITION);
-        float clear = hubRadius + 0.2;
+        // (By a junction, room for its transfer stations.)
+        float clear = sqrt(hubRadius * hubRadius - tubeRadius * tubeRadius) + 0.95;
         bool away = camDist > 30.0;
         if (hub)
             away = away || sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655);
@@ -581,7 +689,7 @@ void MAIN()
 
         vec3 lp = vec3(0.0), ln = vec3(0.0, 0.0, 1.0);
         bool exists = false;
-        float part = isLathe ? 5.0 : slot;
+        float part = isLathe ? 8.0 : slot;
         vFace = vec3(0.0);
         vPanel = vec4(0.0);
         vKind = vec2(0.0);
@@ -656,6 +764,14 @@ void MAIN()
                     c = vec2((part < 0.5 ? -1.0 : 1.0) * 0.16, 0.0); hw = vec2(0.05, 0.035); h0 = 0.0; h1 = 0.24; exists = true;
                 } else if (part < 2.5) {                  // the conduit between them
                     c = vec2(0.0); hw = vec2(0.16, 0.008); h0 = 0.19; h1 = 0.21; exists = true;
+                } else if (part < 4.5) {                  // clamps on the cable (at 0.36), either side of the dish
+                    c = vec2((part < 3.5 ? -1.0 : 1.0) * 0.065, 0.0); hw = vec2(0.016, 0.024); h0 = 0.333; h1 = 0.387; exists = true;
+                } else if (part < 6.5) {                  // antennas up from the dish's rim, past the cable
+                    c = vec2(0.0, (part < 5.5 ? -1.0 : 1.0) * 0.1); hw = vec2(0.004); h0 = 0.31;
+                    h1 = part < 5.5 ? 0.46 : 0.42; exists = true;
+                    vBox.z = 1.0 + hash3(key + 18.0 + part);
+                } else {                                  // the pickup, from the dish up to the cable
+                    c = vec2(0.0); hw = vec2(0.01); h0 = 0.32; h1 = 0.36; exists = true;
                 }
             } else if (kind == K_BRIDGE) {
                 float wide = mix(0.025, 0.045, hash3(key + 3.0));
@@ -725,7 +841,7 @@ void MAIN()
                 ln = normalize(vec3(outw * dpr.x, -dpr.y * (square ? 1.0 : 1.0)) + vec3(0.0, 0.0, 1e-4));
                 bool inner = (shape == K_CHIMNEY && k > 5.5) || (shape == K_SHAFT && k > 2.5);
                 vFace = vec3(k, pr.x, inner ? 1.0 : 0.0);
-                vPanel = vec4(m / 12.0, 0.0, 0.0, 0.0);
+                vPanel = vec4(m / 12.0, pr.y, 0.0, 0.0);   // round (0..1) and radius
                 vBox.x = P.z + P.y;
             }
         }
@@ -765,6 +881,7 @@ void MAIN()
     float far;       // collapse beyond this distance
     float sCentre;   // the pipe's middle, along, for that
     float vCentre;   // and round (the same for the whole pipe, so it goes whole)
+    float pieceLen = BLOCK;   // about how long a piece is (a cell)
 
     if (layer > 2.5) {
         // A light cable, straight along over everything.
@@ -786,6 +903,7 @@ void MAIN()
         float id = layer + 1.0;
 
         vec2 cellSize = vec2(BLOCK / perBlock, circ / around);
+        pieceLen = cellSize.x;
         float count = 23.0 * perBlock;
         float j = mod(blockIndex * perBlock + UV1.x, count);
         float i = UV1.y;
@@ -866,7 +984,10 @@ void MAIN()
     vFace = vec3(0.0);
     vBox = vec3(0.0);
     vOwn = -1.0;
-    vPanel = vec4(0.0);
+    // Its surface, unrolled: along it (a big pipe's from the path, so it
+    // carries on from cell to cell; a piece's from its start) and round
+    // it, in world units, and its radius.
+    vPanel = vec4(layer < 0.5 ? s : (UV0.x + hash3(vec3(UV1, layer + slot))) * pieceLen, phi * r, r, 0.0);
     vKind = vec2(0.0);
 
     // Off the pipe's ends, or too far off to see: collapse to a point. A

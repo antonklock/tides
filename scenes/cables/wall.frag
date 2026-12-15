@@ -55,8 +55,8 @@ vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
     float key = max(nl, 0.0);
     float fres = pow(1.0 - max(dot(N, V), 0.0), 6.0);
     float near = 1.0 / (1.0 + 0.05 * dist * dist);
-    return base * (0.01 + 0.8 * key * near) * ao
-         + SHEEN * fres * (0.01 + 1.6 * key) * rimK * (0.25 + 0.75 * near) * ao;
+    return base * (0.001 + 0.25 * key * near) * ao
+         + SHEEN * fres * 0.7 * key * rimK * (0.25 + 0.75 * near) * ao;
 }
 
 const float WRAP = 96.0;           // Scene.qml's wrapLength
@@ -256,7 +256,7 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
                       * (fogNear + 2.0 * max(t - fogStart, 0.0) / (fogRange * fogRange));
         float a = exp(-max(density, 0.0) * dt);
         // Near the ship the fog mostly veils; its glow builds with distance.
-        S += T * (1.0 - a) * light * mix(0.12, 1.0, smoothstep(3.0, 16.0, t));
+        S += T * (1.0 - a) * light * mix(0.05, 1.0, smoothstep(3.0, 16.0, t));
         T *= a;
     }
     // Past the march, the plain fog takes the rest.
