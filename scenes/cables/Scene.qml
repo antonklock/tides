@@ -122,6 +122,9 @@ Item {
         property real smoothing: 0.5           // heading blur along a pipe, units (sigma)
         property real cornerCut: 5.5           // camera's curve through a junction, units each side (< lead)
         property real fogDensity: 0.14         // how fast the pipe fades into the dark
+        property color fogColor: "black"       // the fog everything sinks into with distance
+        property real fogStart: 3.0            // clear up to here (units)
+        property real fogRange: 9.0            // then thickening: 63% at start + range, 98% at start + 2 range
 
         // Straight length of a pipe at a junction. The arms only overlap near
         // the centre (branches at least ~50 degrees apart part within 2.5 radii),
@@ -967,6 +970,9 @@ Item {
 
                     property real flow: scene.flow
                     property real fogDensity: scene.fogDensity
+                    property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                    property real fogStart: scene.fogStart
+                    property real fogRange: scene.fogRange
                     property real intro: scene.intro
                 }
 
@@ -1017,6 +1023,9 @@ Item {
 
                         property real flow: scene.flow
                         property real fogDensity: scene.fogDensity
+                        property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                        property real fogStart: scene.fogStart
+                        property real fogRange: scene.fogRange
                         property real intro: scene.intro
                     }
                 }
@@ -1076,6 +1085,9 @@ Item {
 
                     property real flow: scene.flow
                     property real fogDensity: scene.fogDensity
+                    property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                    property real fogStart: scene.fogStart
+                    property real fogRange: scene.fogRange
                     property real intro: scene.intro
                 }
 
@@ -1125,6 +1137,9 @@ Item {
 
                         property real flow: scene.flow
                         property real fogDensity: scene.fogDensity
+                        property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                        property real fogStart: scene.fogStart
+                        property real fogRange: scene.fogRange
                         property real intro: scene.intro
                     }
                 }
@@ -1176,6 +1191,9 @@ Item {
 
                         property real flow: scene.flow
                         property real fogDensity: scene.fogDensity
+                        property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                        property real fogStart: scene.fogStart
+                        property real fogRange: scene.fogRange
                         property real intro: scene.intro
                     }
                 }

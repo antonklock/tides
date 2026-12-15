@@ -277,7 +277,11 @@ void MAIN()
     // Into the dark: the glow carries a little farther than the walls.
     col *= exp(-dist * fogDensity);
     glow *= exp(-dist * fogDensity * 0.7);
-    col = (col + glow) * intro;
+    // Fog: clear near the ship, then everything, lights too, sinks into
+    // fogColor (squared: roughly linear, as col is).
+    float fogT = max(dist - fogStart, 0.0) / fogRange;
+    float fog = 1.0 - exp(-fogT * fogT);
+    col = mix(col + glow, fogColor * fogColor, fog) * intro;
 
     // Tonemapping is off in Scene.qml: encode for the screen here.
     FRAGCOLOR = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);

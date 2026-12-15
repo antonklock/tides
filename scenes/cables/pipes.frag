@@ -184,8 +184,8 @@ void MAIN()
         bool roof = vFace.z > 0.5;
         float px = length(fwidth(vWorld));
         float roofDetail = 1.0 - smoothstep(0.006, 0.03, px);
-        N = bump(N, vWorld, buildingRelief(vPanel, roof, vBox.y, detail) * (roof ? roofDetail : detail));
-        col = shade(metal, N, V, dist, ao, 0.6);
+        N = bump(N, vWorld, buildingRelief(vPanel, roof, vBox.y, detail) * (roof ? 0.35 * roofDetail : detail));
+        col = shade(metal, N, V, dist, ao, roof ? 0.18 : 0.6);   // roofs glint less
 
         if (vBox.z > 0.5) {
             // A mast: a light blinking at its tip.
@@ -223,6 +223,10 @@ void MAIN()
 
     col *= exp(-dist * fogDensity);
     glow *= exp(-dist * fogDensity * 0.7);
-    col = (col + glow) * intro;
+    // Fog: clear near the ship, then everything, lights too, sinks into
+    // fogColor (squared: roughly linear, as col is).
+    float fogT = max(dist - fogStart, 0.0) / fogRange;
+    float fog = 1.0 - exp(-fogT * fogT);
+    col = mix(col + glow, fogColor * fogColor, fog) * intro;
     FRAGCOLOR = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
