@@ -47,16 +47,16 @@ const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
 // The light: far ahead down the pipe, shining back at the ship, so what
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
 // brighter where they face the light. A little fill keeps the rest from
-// going quite black. base: the surface's colour; ao: how shut in it is.
+// going quite black: mostly it's black and highlights. base: the surface's colour; ao: how shut in it is.
 vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
     vec3 L = normalize(CAMERA_DIRECTION);
     float nl = dot(N, L);
     float key = max(nl, 0.0);
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    float fres = pow(1.0 - max(dot(N, V), 0.0), 6.0);
     float near = 1.0 / (1.0 + 0.05 * dist * dist);
-    return base * (0.04 + 3.0 * key * near) * ao
-         + SHEEN * fres * (0.06 + 1.4 * key) * rimK * (0.25 + 0.75 * near) * ao;
+    return base * (0.01 + 0.8 * key * near) * ao
+         + SHEEN * fres * (0.01 + 1.6 * key) * rimK * (0.25 + 0.75 * near) * ao;
 }
 
 const float WRAP = 96.0;           // Scene.qml's wrapLength
@@ -268,10 +268,10 @@ void MAIN()
                  * mix(0.2, 1.0, sqrt(1.0 - bestK * bestK));
         vec3 lit = shade(metal, bestN, V, dist, ao, 0.5);
         // Far off, an even tone instead of detail too fine to draw.
-        vec3 flatTone = 0.013 * BODY * (0.08 + 0.5 * fall);
+        vec3 flatTone = 0.013 * BODY * (0.02 + 0.12 * fall);
         col = mix(flatTone, lit, bestDetail);
     } else if (!cableHit) {
-        col = 0.004 * BODY * (0.12 + 0.6 * fall);
+        col = 0.004 * BODY * (0.03 + 0.15 * fall);
     }
 
     // Into the dark: the glow carries a little farther than the walls.

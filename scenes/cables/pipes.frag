@@ -28,16 +28,16 @@ const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
 // The light: far ahead down the pipe, shining back at the ship, so what
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
 // brighter where they face the light. A little fill keeps the rest from
-// going quite black. base: the surface's colour; ao: how shut in it is.
+// going quite black: mostly it's black and highlights. base: the surface's colour; ao: how shut in it is.
 vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
     vec3 L = normalize(CAMERA_DIRECTION);
     float nl = dot(N, L);
     float key = max(nl, 0.0);
-    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    float fres = pow(1.0 - max(dot(N, V), 0.0), 6.0);
     float near = 1.0 / (1.0 + 0.05 * dist * dist);
-    return base * (0.04 + 3.0 * key * near) * ao
-         + SHEEN * fres * (0.06 + 1.4 * key) * rimK * (0.25 + 0.75 * near) * ao;
+    return base * (0.01 + 0.8 * key * near) * ao
+         + SHEEN * fres * (0.01 + 1.6 * key) * rimK * (0.25 + 0.75 * near) * ao;
 }
 const float PULSE_SPACING = 8.0;                 // divides Scene.qml's wrapLength
 
