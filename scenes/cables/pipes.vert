@@ -54,8 +54,9 @@ VARYING float vLayer;
 VARYING float vHeight;  // off the wall (low down is shut in)
 VARYING vec3 vFace;     // a building's side: across it, height (world units); and 1 on its roof
 VARYING vec3 vBox;      // its top height, which building (0..1), and its mast's blink phase + 1 (0: no mast)
-VARYING float vOwn;
-VARYING vec4 vPanel;    // a building's face: across, up (or across, across on a roof); its half width (or widths), and its top     // a collar's (or its fittings') arm, cut away in the others; -1 otherwise
+VARYING float vOwn;     // a collar's (or its fittings') arm, cut away in the others; -1 otherwise
+VARYING vec4 vPanel;    // a box's face: across, up (or across, across on a roof); its half width (or widths), and its top
+VARYING vec2 vKind;     // the city: what kind of thing (K_), and which part (box 0-4, 5 the lathe)
 
 const float WRAP = 96.0;           // Scene.qml's wrapLength
 const float BLOCK = WRAP / 23.0;   // the block's length
@@ -212,6 +213,147 @@ vec3 collarPipe(float n, float u, float rp, float arm, out float ang)
     return vec3(p, 0.0);
 }
 
+// ---- The city.
+const float CITY_ALONG = 8.0, CITY_ROUND = 18.0;
+const float K_NONE = 0.0, K_TOWER = 1.0, K_RUNWAY = 2.0, K_CHIMNEY = 3.0, K_PYRAMID = 4.0,
+            K_SHAFT = 5.0, K_STATION = 6.0, K_TANK = 7.0, K_BRIDGE = 8.0, K_LOW = 9.0;
+
+// Smooth noise over the lots, closing up round (and along the wrap).
+float cityNoise(vec2 p, vec2 period)
+{
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash3(vec3(mod(i, period), 81.0));
+    float b = hash3(vec3(mod(i + vec2(1.0, 0.0), period), 81.0));
+    float c = hash3(vec3(mod(i + vec2(0.0, 1.0), period), 81.0));
+    float d = hash3(vec3(mod(i + vec2(1.0, 1.0), period), 81.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// How built up the city is about a lot (0..1): clusters, big and small.
+float cluster(vec2 cell)
+{
+    return cityNoise(vec2(cell.x / 4.0, cell.y / 3.0), vec2(46.0, 6.0)) * 0.7
+         + cityNoise(vec2(cell.x / 1.6, cell.y / 1.5), vec2(115.0, 12.0)) * 0.3;
+}
+
+// Does a big building start on this lot (taking the next one along too)?
+bool bigAt(vec2 cell)
+{
+    bool street = abs(mod(cell.y, 3.0) - 1.0) < 0.5;
+    return !street && mod(cell.x, 2.0) < 0.5 && cluster(cell) > 0.56 && hash3(vec3(cell, 54.0)) < 0.45;
+}
+
+// What stands on a lot: its kind (K_), a tower's height, the cluster value
+// there, and whether it's a big building (two lots along). Every third row
+// round is a street under a light cable: stations, bridges, low buildings.
+// Elsewhere the denser the cluster, the taller and more crowded; the
+// sparse parts get runways, shafts, pyramids and the odd tank.
+float plan(vec2 cell, out float height, out float cl, out bool big)
+{
+    height = 0.0;
+    big = false;
+    cl = cluster(cell);
+    float r = hash3(vec3(cell, 52.0));
+    bool street = abs(mod(cell.y, 3.0) - 1.0) < 0.5;
+    if (street) {
+        if (isHub < 0.5 && r < 0.2) return K_STATION;
+        if (r < 0.42) return K_BRIDGE;
+        if (r < 0.85) { height = mix(0.12, 0.24, hash3(vec3(cell, 53.0))); return K_LOW; }
+        return K_NONE;
+    }
+    if (mod(cell.x, 2.0) > 0.5 && bigAt(cell - vec2(1.0, 0.0))) return K_NONE;   // the big one's other half
+    big = bigAt(cell);
+    float kind;
+    if (big || cl > 0.55)
+        kind = r < 0.76 || big ? K_TOWER : r < 0.84 ? K_CHIMNEY : r < 0.9 ? K_TANK : r < 0.95 ? K_PYRAMID : K_SHAFT;
+    else if (cl > 0.32)
+        kind = r < 0.45 ? K_TOWER : r < 0.57 ? K_RUNWAY : r < 0.67 ? K_CHIMNEY : r < 0.77 ? K_PYRAMID
+             : r < 0.87 ? K_SHAFT : r < 0.95 ? K_TANK : K_NONE;
+    else
+        kind = r < 0.25 ? K_TOWER : r < 0.5 ? K_RUNWAY : r < 0.7 ? K_SHAFT : r < 0.82 ? K_PYRAMID
+             : r < 0.9 ? K_TANK : K_NONE;
+    if (kind == K_TOWER) {
+        float v = hash3(vec3(cell, 55.0));
+        height = cl > 0.55 ? mix(0.38, 0.52, v) : cl > 0.32 ? mix(0.3, 0.44, v) : mix(0.22, 0.34, v);
+        if (big) height = min(height + 0.04, 0.54);
+    }
+    return kind;
+}
+
+// A lathe's profile at ring k of 10: (h, r). P: R, H, base, variant.
+vec2 latheProfile(float shape, float k, vec4 P)
+{
+    float R = P.x, H = P.y, b = P.z;
+    if (shape == K_CHIMNEY) {       // a stack with a collar at its foot and a hollow top
+        if (k < 0.5) return vec2(0.0, 1.5 * R);
+        if (k < 1.5) return vec2(0.07, 1.5 * R);
+        if (k < 2.5) return vec2(0.08, 1.05 * R);
+        if (k < 3.5) return vec2(H - 0.03, R);
+        if (k < 4.5) return vec2(H - 0.03, 1.25 * R);
+        if (k < 5.5) return vec2(H, 1.25 * R);
+        if (k < 6.5) return vec2(H, 0.8 * R);
+        if (k < 7.5) return vec2(H - 0.04, 0.8 * R);
+        if (k < 8.5) return vec2(H - 0.06, 0.4 * R);
+        return vec2(H - 0.06, 0.0);
+    }
+    if (shape == K_PYRAMID) {       // smooth, or stepped (P.w)
+        if (P.w > 0.5) {
+            float d = (H - b) / 4.4;
+            if (k < 0.5) return vec2(b, R);
+            if (k < 1.5) return vec2(b + d, R);
+            if (k < 2.5) return vec2(b + d, 0.78 * R);
+            if (k < 3.5) return vec2(b + 2.0 * d, 0.78 * R);
+            if (k < 4.5) return vec2(b + 2.0 * d, 0.56 * R);
+            if (k < 5.5) return vec2(b + 3.0 * d, 0.56 * R);
+            if (k < 6.5) return vec2(b + 3.0 * d, 0.34 * R);
+            if (k < 7.5) return vec2(b + 4.0 * d, 0.34 * R);
+            if (k < 8.5) return vec2(b + 4.0 * d, 0.14 * R);
+            return vec2(H, 0.0);
+        }
+        if (k < 0.5) return vec2(b, R);
+        if (k < 1.5) return vec2(b + 0.012, R);
+        if (k < 2.5) return vec2(b + 0.012, 0.96 * R);
+        if (k < 8.5) { float t = (k - 2.0) / 6.5; return vec2(mix(b + 0.012, H, t), mix(0.96 * R, 0.05 * R, t)); }
+        return vec2(H + 0.006, 0.0);
+    }
+    if (shape == K_SHAFT) {         // a rim round a hole down to the wall
+        if (k < 0.5) return vec2(0.0, R + 0.025);
+        if (k < 1.5) return vec2(H, R + 0.025);
+        if (k < 2.5) return vec2(H + 0.006, R + 0.012);
+        if (k < 3.5) return vec2(H, R);
+        if (k < 4.5) return vec2(H * 0.75, R);
+        if (k < 5.5) return vec2(H * 0.5, R);
+        if (k < 6.5) return vec2(H * 0.25, R);
+        if (k < 7.5) return vec2(0.0, R);
+        if (k < 8.5) return vec2(0.0, 0.5 * R);
+        return vec2(0.0, 0.0);
+    }
+    if (shape == K_TANK) {          // a drum with a band, under a dome
+        if (k < 0.5) return vec2(b, 1.05 * R);
+        if (k < 1.5) return vec2(b + 0.01, 1.05 * R);
+        if (k < 2.5) return vec2(b + 0.01, R);
+        if (k < 3.5) return vec2(b + H * 0.5, R);
+        if (k < 4.5) return vec2(b + H * 0.5 + 0.005, 1.04 * R);
+        if (k < 5.5) return vec2(b + H * 0.5 + 0.011, R);
+        if (k < 6.5) return vec2(b + H, R);
+        if (k < 7.5) return vec2(b + H + 0.25 * R, 0.8 * R);
+        if (k < 8.5) return vec2(b + H + 0.42 * R, 0.45 * R);
+        return vec2(b + H + 0.5 * R, 0.0);
+    }
+    // K_STATION: a column up to a dish under the cable.
+    if (k < 0.5) return vec2(0.0, 0.075);
+    if (k < 1.5) return vec2(0.05, 0.075);
+    if (k < 2.5) return vec2(0.05, 0.03);
+    if (k < 3.5) return vec2(0.28, 0.025);
+    if (k < 4.5) return vec2(0.30, 0.05);
+    if (k < 5.5) return vec2(0.315, 0.1);
+    if (k < 6.5) return vec2(0.33, 0.11);
+    if (k < 7.5) return vec2(0.33, 0.09);
+    if (k < 8.5) return vec2(0.318, 0.05);
+    return vec2(0.31, 0.0);
+}
+
 // The elbow from a cell's west side to its north side, in cell units from
 // the cell's middle: the point for ring k of 8, its direction, and how far
 // along it is (0..1, for the reducer).
@@ -250,7 +392,7 @@ void MAIN()
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
 
-    if (layer > 5.5) {
+    if (layer > 5.5 && layer < 7.5) {
         // A collar's fittings, in its arm's frame.
         vec4 arm = armAt(slot);
         vec3 A = arm.xyz, E1, E2;
@@ -262,6 +404,7 @@ void MAIN()
         vFace = vec3(0.0);
         vBox = vec3(0.0);
         vPanel = vec4(0.0);
+        vKind = vec2(0.0);
         if (layer < 6.5) {
             // A building: on the inner band (up is in, towards the axis)
             // or on the slope (up is into the chamber).
@@ -313,6 +456,7 @@ void MAIN()
             vFace = vec3(VERTEX.y < 1.5 ? q.y * hw.y : q.x * hw.x, h, VERTEX.y > 3.5 ? 1.0 : 0.0);
             vPanel = VERTEX.y > 3.5 ? vec4(q.x * hw.x, q.y * hw.y, hw)
                                     : vec4(vFace.x, h - h0, VERTEX.y < 1.5 ? hw.y : hw.x, h1 - h0);
+            vKind = vec2(K_TOWER, 0.0);
             vBox = vec3(h1, hash3(key + 12.0), tier > 1.5 ? 1.0 + hash3(key + 13.0) : 0.0);
             vTone = hash3(key + 14.0);
             vLayer = 4.0;
@@ -351,7 +495,7 @@ void MAIN()
         return;
     }
 
-    if (layer > 4.5) {
+    if (layer > 4.5 && layer < 5.5) {
         // A chamber's collar round arm `slot`'s seam: a lathe of the
         // profile about the arm, clamped (every other few steps round
         // stands a little prouder).
@@ -380,94 +524,234 @@ void MAIN()
         vBox = vec3(0.0);
         vOwn = slot;
         vPanel = vec4(0.0);
+        vKind = vec2(0.0);
         bool gone = !hub || b > 0.5 || arm.w < 0.5;
         POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
                         : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
         return;
     }
 
-    if (layer > 3.5) {
-        // A building's box: tier 0 the building, 1 a narrower tier set back
-        // on top of it, 2 a mast on that. Corner c of face f (0, 1: its
-        // ends along; 2, 3: its sides round; 4: its roof).
-        float tier = slot;
-        float c = VERTEX.x, f = VERTEX.y;
-        float cityAlong = 8.0, cityRound = 18.0;
-        vec2 cellSize = vec2(BLOCK / cityAlong, circ / cityRound);
-        float i = UV1.y;
-        vec3 key = vec3(mod(blockIndex * cityAlong + UV1.x, 23.0 * cityAlong), i, 51.0);
-        bool street = abs(mod(i, 3.0) - 1.0) < 0.5;    // under a light cable (at 18/6 = 3 cells' middles)
+    if (layer > 3.5 && (layer < 4.5 || layer > 7.5)) {
+        // The city: what stands on lot (j, i), as boxes (layer 4, five
+        // of them: which is NORMAL.y) and one lathe (layer 8). See plan()
+        // for what goes where, and the kinds' shapes below.
+        bool isLathe = layer > 7.5;
+        vec2 cellSize = vec2(BLOCK / CITY_ALONG, circ / CITY_ROUND);
+        vec2 mid = (UV1 + 0.5) * cellSize;
 
-        float hBase = street ? mix(0.12, 0.26, hash3(key + 1.0))
-                             : mix(0.32, 0.5, pow(hash3(key + 1.0), 1.4));
-        vec2 foot = 0.5 * cellSize * vec2(mix(0.6, 0.9, hash3(key + 2.0)), mix(0.6, 0.9, hash3(key + 3.0)));
-        vec2 mid = (vec2(UV1.x, i) + 0.5) * cellSize
-                 + (vec2(hash3(key + 4.0), hash3(key + 5.0)) - 0.5) * (cellSize - 2.0 * foot);
-        bool hasSetback = !street && hash3(key + 6.0) < 0.55;
-        float hSet = hBase + mix(0.03, 0.08, hash3(key + 7.0));
-        vec2 footSet = foot * mix(0.45, 0.75, hash3(key + 8.0));
-        float hTop = hasSetback ? hSet : hBase;
-        bool hasMast = !street && hash3(key + 9.0) < 0.3;
-        float hMast = hTop + mix(0.04, 0.09, hash3(key + 10.0));
-
-        float h0 = 0.0, h1 = hBase;
-        vec2 hw = foot;
-        bool exists = hash3(key) > 0.06;
-        if (tier > 1.5) {
-            h0 = hTop; h1 = hMast; hw = vec2(0.009);
-            exists = exists && hasMast;
-        } else if (tier > 0.5) {
-            h0 = hBase; h1 = hSet; hw = footSet;
-            exists = exists && hasSetback;
+        // First, cheaply: is the lot off the pipe, by a junction (in a
+        // chamber: by an arm's opening, or crowded by a pole), or too far
+        // off to see? Then nothing on it is drawn.
+        float sAt = s0 + mid.x;
+        vec3 Tc, Rc, Oc;
+        vec3 atLot = surface(clamp(sAt, 0.0, wallLen), mid.y / wallR, 0.0, Tc, Rc, Oc);
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(atLot, 1.0)).xyz - CAMERA_POSITION);
+        float clear = hubRadius + 0.2;
+        bool away = camDist > 30.0;
+        if (hub)
+            away = away || sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655);
+        else
+            away = away || sAt < 0.2 || sAt > tubeLen - 0.2
+                 || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear);
+        if (away) {
+            POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+            vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+            vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = 4.0; vHeight = 0.0;
+            vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+            return;
         }
 
-        float t = mod(c, 2.0) * 2.0 - 1.0;
-        float up = c > 1.5 ? 1.0 : 0.0;
-        vec3 q;     // along -1..1, round -1..1, up 0..1
-        vec3 nq;    // the face's normal: along, round, up
-        if (f < 0.5)      { q = vec3(-1.0, t, up); nq = vec3(-1.0, 0.0, 0.0); }
-        else if (f < 1.5) { q = vec3(1.0, t, up);  nq = vec3(1.0, 0.0, 0.0); }
-        else if (f < 2.5) { q = vec3(t, -1.0, up); nq = vec3(0.0, -1.0, 0.0); }
-        else if (f < 3.5) { q = vec3(t, 1.0, up);  nq = vec3(0.0, 1.0, 0.0); }
-        else              { q = vec3(t, up * 2.0 - 1.0, 1.0); nq = vec3(0.0, 0.0, 1.0); }
+        vec2 cell = vec2(mod(blockIndex * CITY_ALONG + UV1.x, 23.0 * CITY_ALONG), UV1.y);
+        float height, cl;
+        bool big;
+        float kind = plan(cell, height, cl, big);
+        vec3 key = vec3(cell, 90.0);
+        float hTop = height;
 
-        float h = mix(h0, h1, q.z);
-        float s = s0 + mid.x + q.x * hw.x;
-        // Round, the walls lean in a little less than the pipe's own
-        // curve would make them: nearer boxes. (In a chamber the cells are
-        // narrower towards the poles; the boxes keep their size.)
-        float sAt = s0 + mid.x;
-        float a = mid.y / wallR + q.y * hw.y / ((wallR - 0.4 * h) * roundScale(sAt));
+        // A bridge needs a tall building either side, and clears the cable.
+        float hd = 0.0;
+        if (kind == K_BRIDGE) {
+            float hL, hR, c2;
+            bool b2;
+            float kL = plan(vec2(cell.x, mod(cell.y + CITY_ROUND - 1.0, CITY_ROUND)), hL, c2, b2);
+            float kR = plan(vec2(cell.x, mod(cell.y + 1.0, CITY_ROUND)), hR, c2, b2);
+            hd = min(hL, hR) - mix(0.03, 0.07, hash3(key + 1.0));
+            if (kL != K_TOWER || kR != K_TOWER || hd < 0.41) kind = K_NONE;
+        }
 
+        vec3 lp = vec3(0.0), ln = vec3(0.0, 0.0, 1.0);
+        bool exists = false;
+        float part = isLathe ? 5.0 : slot;
+        vFace = vec3(0.0);
+        vPanel = vec4(0.0);
+        vKind = vec2(0.0);
+        vBox = vec3(0.0, hash3(key + 2.0), 0.0);
+        vFlowS = 0.0;
+
+        if (!isLathe) {
+            // Box `part`: its middle, half sizes, bottom and top.
+            vec2 c = vec2(0.0), hw = vec2(0.0);
+            float h0 = 0.0, h1 = 0.0;
+            if (kind == K_TOWER || kind == K_LOW) {
+                float span = big ? 2.0 : 1.0;
+                vec2 room = cellSize * vec2(span, 1.0);
+                vec2 foot = 0.5 * room * vec2(mix(0.62, 0.9, hash3(key + 3.0)), mix(0.6, 0.88, hash3(key + 4.0)));
+                if (kind == K_LOW) foot *= 0.75;
+                vec2 at = (vec2(hash3(key + 5.0), hash3(key + 6.0)) - 0.5) * (room - 2.0 * foot)
+                        + vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
+                bool setback = kind == K_TOWER && hash3(key + 7.0) < 0.6;
+                float hSet = height + mix(0.03, 0.08, hash3(key + 8.0));
+                vec2 footSet = foot * mix(0.45, 0.75, hash3(key + 9.0));
+                float top = setback ? hSet : height;
+                bool annex = kind == K_TOWER && cl > 0.4 && hash3(key + 10.0) < 0.65;
+                bool mast = kind == K_TOWER && hash3(key + 11.0) < 0.35;
+                hTop = top;
+                if (part < 0.5) {                         // the body
+                    c = at; hw = foot; h0 = 0.0; h1 = height; exists = true;
+                } else if (part < 1.5) {                  // its cornice
+                    c = at; hw = foot + 0.006; h0 = height - 0.014; h1 = height; exists = true;
+                } else if (part < 2.5) {                  // a tier set back on top
+                    c = at; hw = footSet; h0 = height; h1 = hSet; exists = setback;
+                } else if (part < 3.5) {                  // a lower annex leaning on it
+                    vec2 sg = sign(vec2(hash3(key + 12.0), hash3(key + 13.0)) - 0.5);
+                    hw = foot * vec2(0.55, 0.5);
+                    c = at + sg * foot * vec2(0.75, 0.6);
+                    vec2 centre = vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
+                    c = clamp(c, centre - 0.5 * room + hw, centre + 0.5 * room - hw);
+                    h0 = 0.0; h1 = height * mix(0.45, 0.8, hash3(key + 14.0)); exists = annex;
+                } else {                                  // a mast
+                    c = at + (vec2(hash3(key + 15.0), hash3(key + 16.0)) - 0.5) * (setback ? footSet : foot);
+                    hw = vec2(0.006); h0 = top; h1 = top + mix(0.05, 0.09, hash3(key + 17.0)); exists = mast;
+                    vBox.z = 1.0 + hash3(key + 18.0);
+                }
+            } else if (kind == K_RUNWAY) {
+                vec2 foot = 0.5 * cellSize * vec2(0.97, 0.72);
+                float hr = mix(0.4, 0.44, hash3(key + 3.0));
+                vec2 tw = vec2((hash3(key + 4.0) < 0.5 ? -1.0 : 1.0) * foot.x * 0.75, foot.y * 0.8);
+                hTop = hr;
+                if (part < 0.5)      { c = vec2(0.0); hw = foot; h0 = 0.0; h1 = hr; exists = true; }
+                else if (part < 1.5) { c = tw; hw = vec2(0.012); h0 = hr; h1 = hr + 0.08; exists = true; }
+                else if (part < 2.5) { c = tw; hw = vec2(0.022); h0 = hr + 0.08; h1 = hr + 0.105; exists = true; }
+            } else if (kind == K_CHIMNEY) {
+                vec2 foot = 0.5 * cellSize * vec2(0.85, 0.55);
+                float hh = mix(0.22, 0.3, hash3(key + 3.0));
+                if (part < 0.5)      { c = vec2(0.0); hw = foot; h0 = 0.0; h1 = hh; exists = true; }
+                else if (part < 1.5) { c = vec2(-foot.x * 0.4, foot.y * 0.9); hw = foot * vec2(0.5, 0.4); h0 = 0.0; h1 = hh * 0.8; exists = true; }
+                else if (part < 2.5) { c = vec2(0.0); hw = vec2(foot.x * 0.9, 0.006); h0 = hh; h1 = hh + 0.012; exists = true; }  // a roof ridge
+            } else if (kind == K_PYRAMID) {
+                float R = 0.5 * min(cellSize.x, cellSize.y) * 0.9;
+                if (part < 0.5) { c = vec2(0.0); hw = vec2(R); h0 = 0.0; h1 = 0.22; exists = true; }
+            } else if (kind == K_SHAFT) {
+                float R = 0.5 * min(cellSize.x, cellSize.y) * 0.7 - 0.016;
+                if (part < 3.5) {
+                    float ang = part * 1.5707963 + 0.4;
+                    c = R * vec2(cos(ang), sin(ang));
+                    hw = vec2(0.007); h0 = 0.0; h1 = 0.38; exists = true;
+                }
+            } else if (kind == K_TANK) {
+                vec2 foot = 0.5 * cellSize * vec2(0.3, 0.25);
+                if (part < 0.5) { c = vec2(cellSize.x * 0.3, -cellSize.y * 0.25); hw = foot; h0 = 0.0; h1 = 0.24; exists = true; }
+            } else if (kind == K_STATION) {
+                if (part < 1.5) {                         // housings either side along
+                    c = vec2((part < 0.5 ? -1.0 : 1.0) * 0.16, 0.0); hw = vec2(0.05, 0.035); h0 = 0.0; h1 = 0.24; exists = true;
+                } else if (part < 2.5) {                  // the conduit between them
+                    c = vec2(0.0); hw = vec2(0.16, 0.008); h0 = 0.19; h1 = 0.21; exists = true;
+                }
+            } else if (kind == K_BRIDGE) {
+                float wide = mix(0.025, 0.045, hash3(key + 3.0));
+                if (part < 0.5)      { c = vec2(0.0); hw = vec2(wide, cellSize.y); h0 = hd; h1 = hd + 0.022; exists = true; }
+                else if (part < 1.5) { c = vec2(0.0); hw = vec2(wide * 0.5, cellSize.y * 0.95); h0 = hd - 0.02; h1 = hd; exists = true; }
+            }
+            if (exists) {
+                vec3 q, nq;
+                boxCorner(VERTEX.x, VERTEX.y, q, nq);
+                lp = vec3(c + q.xy * hw, mix(h0, h1, q.z));
+                ln = nq;
+                bool roof = VERTEX.y > 3.5;
+                vFace = vec3(VERTEX.y < 1.5 ? q.y * hw.y : q.x * hw.x, lp.z, roof ? 1.0 : 0.0);
+                vPanel = roof ? vec4(q.x * hw.x, q.y * hw.y, hw)
+                              : vec4(vFace.x, lp.z - h0, VERTEX.y < 1.5 ? hw.y : hw.x, h1 - h0);
+                vBox.x = h1;
+            }
+        } else {
+            // The lathe: profile ring k (h, r) about centre c, round or
+            // square (r is then the half side).
+            float k = VERTEX.y, m = VERTEX.x;
+            vec2 c = vec2(0.0);
+            vec4 P = vec4(0.0);     // the profile's sizes: R, H, base, variant
+            float shape = 0.0;      // 0: none, else the lathe kind
+            bool square = false;
+            if (kind == K_CHIMNEY) {
+                vec2 foot = 0.5 * cellSize * vec2(0.85, 0.55);
+                c = vec2(foot.x * 0.55, -foot.y * 0.1);
+                P = vec4(mix(0.018, 0.03, hash3(key + 20.0)), mix(0.38, 0.5, hash3(key + 21.0)), 0.0, 0.0);
+                shape = K_CHIMNEY;
+            } else if (kind == K_PYRAMID) {
+                float R = 0.5 * min(cellSize.x, cellSize.y) * 0.85;
+                P = vec4(R, mix(0.44, 0.6, hash3(key + 20.0)), 0.22, step(0.5, hash3(key + 21.0)));
+                shape = K_PYRAMID; square = true;
+            } else if (kind == K_SHAFT) {
+                P = vec4(0.5 * min(cellSize.x, cellSize.y) * 0.7, mix(0.36, 0.4, hash3(key + 20.0)), 0.0, 0.0);
+                shape = K_SHAFT;
+            } else if (kind == K_TANK) {
+                P = vec4(0.5 * min(cellSize.x, cellSize.y) * mix(0.55, 0.75, hash3(key + 20.0)), mix(0.2, 0.3, hash3(key + 21.0)), 0.0, 0.0);
+                c = vec2(-cellSize.x * 0.08, cellSize.y * 0.05);
+                shape = K_TANK;
+            } else if (kind == K_STATION) {
+                shape = K_STATION;
+            } else if (kind == K_TOWER && hash3(key + 19.0) < 0.4) {
+                // A small tank on the roof.
+                vec2 foot = 0.5 * cellSize * vec2(big ? 2.0 : 1.0, 1.0) * vec2(mix(0.62, 0.9, hash3(key + 3.0)), mix(0.6, 0.88, hash3(key + 4.0)));
+                vec2 at = (vec2(hash3(key + 5.0), hash3(key + 6.0)) - 0.5) * (cellSize * vec2(big ? 2.0 : 1.0, 1.0) - 2.0 * foot)
+                        + vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
+                bool setback = hash3(key + 7.0) < 0.6;
+                float hSet = height + mix(0.03, 0.08, hash3(key + 8.0));
+                c = at + foot * vec2(0.45, -0.4) * (setback ? 0.4 : 1.0);
+                P = vec4(mix(0.016, 0.026, hash3(key + 20.0)), 0.025, setback ? hSet : height, 0.0);
+                shape = K_TANK;
+            }
+            exists = shape > 0.5;
+            if (exists) {
+                float k0 = max(k - 1.0, 0.0), k1 = min(k + 1.0, 9.0);
+                vec2 pr = latheProfile(shape, k, P);
+                vec2 dpr = latheProfile(shape, k1, P) - latheProfile(shape, k0, P);
+                float phi = m / 12.0 * 6.2831853;
+                vec2 dir = vec2(cos(phi), sin(phi));
+                float sq = square ? 1.0 / max(abs(dir.x), abs(dir.y)) : 1.0;
+                lp = vec3(c + pr.y * sq * dir, pr.x);
+                // The normal: square to the ring's tangent and the profile's.
+                vec2 tang = square ? (abs(dir.x) > abs(dir.y) ? vec2(0.0, 1.0) : vec2(1.0, 0.0)) : vec2(-dir.y, dir.x);
+                vec2 outw = square ? (abs(dir.x) > abs(dir.y) ? vec2(sign(dir.x), 0.0) : vec2(0.0, sign(dir.y))) : dir;
+                ln = normalize(vec3(outw * dpr.x, -dpr.y * (square ? 1.0 : 1.0)) + vec3(0.0, 0.0, 1e-4));
+                bool inner = (shape == K_CHIMNEY && k > 5.5) || (shape == K_SHAFT && k > 2.5);
+                vFace = vec3(k, pr.x, inner ? 1.0 : 0.0);
+                vPanel = vec4(m / 12.0, 0.0, 0.0, 0.0);
+                vBox.x = P.z + P.y;
+            }
+        }
+        if (kind == K_STATION) {
+            vBox.y = floor(cell.y / 3.0);                // which cable it's under
+            vFlowS = s0 + mid.x + sOffset;
+        }
+
+        // Onto the wall: along, round (leaning in a little less than the
+        // wall's curve), up.
+        float s = sAt + lp.x;
+        float a = mid.y / wallR + lp.y / ((wallR - 0.4 * lp.z) * roundScale(sAt));
         vec3 T, roundDir, radial;
-        vec3 pos = surface(s, a, h, T, roundDir, radial);
+        vec3 pos = surface(s, a, lp.z, T, roundDir, radial);
 
         vLocal = pos;
         vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
-        vNormal = nq.x * T + nq.y * roundDir - nq.z * radial;
+        vNormal = ln.x * T + ln.y * roundDir - ln.z * radial;
         vS = s;
-        vFlowS = s + sOffset;
-        vTone = hash3(key + 11.0);
+        vTone = hash3(key + 30.0);
         vLayer = 4.0;
-        vHeight = h;
-        vFace = vec3(f < 1.5 ? q.y * hw.y : q.x * hw.x, h, f > 3.5 ? 1.0 : 0.0);
-        vBox = vec3(h1, hash3(key + 12.0), tier > 1.5 ? 1.0 + hash3(key + 13.0) : 0.0);
+        vHeight = lp.z;
         vOwn = -1.0;
-        vPanel = f > 3.5 ? vec4(q.x * hw.x, q.y * hw.y, hw)
-                         : vec4(vFace.x, h - h0, f < 1.5 ? hw.y : hw.x, h1 - h0);
+        vKind = vec2(kind, part);
 
-        // Not here, off the pipe, by a junction (in a chamber: by an arm's
-        // opening, or crowded by the far pole), or too far off to see.
-        vec3 Tc, Rc, Oc;
-        vec3 at = surface(clamp(sAt, 0.0, wallLen), mid.y / wallR, 0.0, Tc, Rc, Oc);
-        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
-        float clear = hubRadius + 0.2;
-        bool gone = !exists || camDist > 30.0;
-        if (hub)
-            gone = gone || sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655);  // 49 degrees
-        else
-            gone = gone || sAt < 0.2 || sAt > tubeLen - 0.2
-                 || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear);
+        bool gone = !exists || kind == K_NONE;
         POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
                         : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
         return;
@@ -583,6 +867,7 @@ void MAIN()
     vBox = vec3(0.0);
     vOwn = -1.0;
     vPanel = vec4(0.0);
+    vKind = vec2(0.0);
 
     // Off the pipe's ends, or too far off to see: collapse to a point. A
     // chamber has no light cables, and nothing crowded by its far pole.

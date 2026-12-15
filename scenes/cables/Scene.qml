@@ -775,7 +775,7 @@ Item {
             { cellsAlong: 16, cellsRound: 24, sides: 5, pipes: 2 }
         ]
         readonly property int liningRings: 8
-        readonly property int cityAlong: 8         // buildings: cells per block, along
+        readonly property int cityAlong: 8         // the city: lots per block, along
         readonly property int cityRound: 18        // and round (a multiple of the 6 cables)
         readonly property int blocksPerPipe: 10    // covers the longest pipe
 
@@ -807,22 +807,6 @@ Item {
                                 tubeAt(layer, slot, j, i, L.sides, scene.liningRings);
                 });
                 for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, 6, scene.liningRings);
-                for (let j = 0; j < scene.cityAlong; j++) {
-                    for (let i = 0; i < scene.cityRound; i++) {
-                        for (let tier = 0; tier < 3; tier++) {
-                            for (let face = 0; face < 5; face++) {
-                                const first = pos.length;
-                                for (let c = 0; c < 4; c++) {
-                                    pos.push(Qt.vector3d(c, face, 0));
-                                    nrm.push(Qt.vector3d(4, tier, 0));
-                                    uv.push(Qt.vector2d(0, 0));
-                                    uv1.push(Qt.vector2d(j, i));
-                                }
-                                idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
-                            }
-                        }
-                    }
-                }
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
@@ -893,6 +877,54 @@ Item {
         InstanceList {
             id: oneBlock
             instances: [ InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) } ]
+        }
+
+        // The city on one block of wall: for each lot (UV1: along, round),
+        // five boxes (layer 4; VERTEX = corner, face; NORMAL.y which box)
+        // and one lathe, a profile turned about the lot's upright axis
+        // (layer 8; VERTEX = step round, ring; 12 round by 10 rings). What
+        // they become is up to pipes.vert.
+        ProceduralMesh {
+            id: cityBlock
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                for (let j = 0; j < scene.cityAlong; j++) {
+                    for (let i = 0; i < scene.cityRound; i++) {
+                        for (let box = 0; box < 5; box++) {
+                            for (let face = 0; face < 5; face++) {
+                                const first = pos.length;
+                                for (let c = 0; c < 4; c++) {
+                                    pos.push(Qt.vector3d(c, face, 0));
+                                    nrm.push(Qt.vector3d(4, box, 0));
+                                    uv.push(Qt.vector2d(0, 0));
+                                    uv1.push(Qt.vector2d(j, i));
+                                }
+                                idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                            }
+                        }
+                        const first = pos.length, sides = 12, rings = 10;
+                        for (let k = 0; k < rings; k++) {
+                            for (let m = 0; m < sides; m++) {
+                                pos.push(Qt.vector3d(m, k, 0));
+                                nrm.push(Qt.vector3d(8, 0, 0));
+                                uv.push(Qt.vector2d(k / (rings - 1), m / sides));
+                                uv1.push(Qt.vector2d(j, i));
+                            }
+                        }
+                        for (let k = 0; k < rings - 1; k++) {
+                            for (let m = 0; m < sides; m++) {
+                                const a = first + k * sides + m, b = first + k * sides + (m + 1) % sides;
+                                idx.push(a, a + sides, b, b, a + sides, b + sides);
+                            }
+                        }
+                    }
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
         }
 
         // The blocks along a pipe, one instance each (INSTANCE_DATA.x).
@@ -1042,6 +1074,65 @@ Item {
                         property real intro: scene.intro
                     }
                 }
+
+                // Its city, on the same blocks.
+                Model {
+                    geometry: cityBlock
+                    instancing: liningBlocks
+                    materials: CustomMaterial {
+                        shadingMode: CustomMaterial.Unshaded
+                        cullMode: Material.NoCulling
+                        vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
+                        fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
+
+                        property real isHub: 0
+                        property real hubSeed: 0
+                        property real tubeRadius: scene.tubeRadius
+                        property real hubRadius: scene.hubRadius
+                        property real leadLen: scene.lead
+                        property real tubeLen: tube.t.len
+                        property real leadA: tube.t.leadA
+                        property real leadB: tube.t.leadB
+                        property real bezLen: tube.t.bezLen
+                        property vector3d b0: tube.t.u.b0
+                        property vector3d b1: tube.t.u.b1
+                        property vector3d b2: tube.t.u.b2
+                        property vector3d b3: tube.t.u.b3
+                        property vector3d d0: tube.t.u.d0
+                        property vector3d d1: tube.t.u.d1
+                        property vector3d refUp: tube.t.u.refUp
+                        property vector3d endPos: tube.t.u.endPos
+                        property real sOffset: tube.t.sOffset
+
+                        // The junction at each end (w = 0: none) and its arms.
+                        property vector4d hubA: tube.t.u.hubA
+                        property vector4d armA0: tube.t.u.armsA[0]
+                        property vector4d armA1: tube.t.u.armsA[1]
+                        property vector4d armA2: tube.t.u.armsA[2]
+                        property vector4d armA3: tube.t.u.armsA[3]
+                        property vector4d armA4: tube.t.u.armsA[4]
+                        property real ownArmA: tube.t.startArm
+                        property vector4d hubB: tube.t.u.hubB
+                        property vector4d armB0: tube.t.u.armsB[0]
+                        property vector4d armB1: tube.t.u.armsB[1]
+                        property vector4d armB2: tube.t.u.armsB[2]
+                        property vector4d armB3: tube.t.u.armsB[3]
+                        property vector4d armB4: tube.t.u.armsB[4]
+                        property real ownArmB: 0
+
+                        property real flow: scene.flow
+                        property real fogDensity: scene.fogDensity
+                        property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                        property real fogStart: scene.fogStart
+                        property real fogRange: scene.fogRange
+                        property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                        property real fogWisps: scene.fogWisps
+                        property real fogNear: scene.fogNear
+                        property real fogTime: scene.time
+                        property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
+                        property real intro: scene.intro
+                    }
+                }
             }
         }
 
@@ -1109,9 +1200,67 @@ Item {
                     property real intro: scene.intro
                 }
 
-                // Its lining: small pipes and buildings.
+                // Its lining of small pipes.
                 Model {
                     geometry: liningBlock
+                    instancing: liningBlocks
+                    materials: CustomMaterial {
+                        shadingMode: CustomMaterial.Unshaded
+                        cullMode: Material.NoCulling
+                        vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
+                        fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
+
+                        property real isHub: 1
+                        property real tubeRadius: scene.tubeRadius
+                        property real hubRadius: scene.hubRadius
+                        property real leadLen: scene.lead
+                        property real tubeLen: Math.PI * scene.hubRadius
+                        property real hubSeed: hub.h.seed
+                        property real leadA: 0
+                        property real leadB: 0
+                        property real bezLen: 1
+                        property vector3d b0: Qt.vector3d(0, 0, 0)
+                        property vector3d b1: Qt.vector3d(0, 0, 0)
+                        property vector3d b2: Qt.vector3d(0, 0, 0)
+                        property vector3d b3: Qt.vector3d(0, 0, 1)
+                        property vector3d d0: Qt.vector3d(0, 0, 1)
+                        property vector3d d1: Qt.vector3d(0, 0, 1)
+                        property vector3d refUp: Qt.vector3d(0, 1, 0)
+                        property vector3d endPos: Qt.vector3d(0, 0, 1)
+                        property real sOffset: 0
+
+                        property vector4d hubA: Qt.vector4d(0, 0, 0, 1)
+                        property vector4d armA0: hub.h.u.arms[0]
+                        property vector4d armA1: hub.h.u.arms[1]
+                        property vector4d armA2: hub.h.u.arms[2]
+                        property vector4d armA3: hub.h.u.arms[3]
+                        property vector4d armA4: hub.h.u.arms[4]
+                        property real ownArmA: -1
+                        property vector4d hubB: Qt.vector4d(0, 0, 0, 0)
+                        property vector4d armB0: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB1: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB2: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB3: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB4: Qt.vector4d(0, 0, 1, 0)
+                        property real ownArmB: -1
+
+                        property real flow: scene.flow
+                        property real fogDensity: scene.fogDensity
+                        property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                        property real fogStart: scene.fogStart
+                        property real fogRange: scene.fogRange
+                        property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                        property real fogWisps: scene.fogWisps
+                        property real fogNear: scene.fogNear
+                        property real fogTime: scene.time
+                        property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
+                        property real intro: scene.intro
+                    }
+                }
+
+                // Its city, on the same blocks.
+                Model {
+                    geometry: cityBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
                         shadingMode: CustomMaterial.Unshaded

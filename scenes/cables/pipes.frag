@@ -16,6 +16,7 @@ VARYING vec3 vFace;
 VARYING vec3 vBox;
 VARYING float vOwn;
 VARYING vec4 vPanel;
+VARYING vec2 vKind;
 
 const vec3 BLUE  = vec3(0.149, 0.733, 0.851);   // #26BBD9
 const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
@@ -166,6 +167,19 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
     return (col * T + S) * rest + light * (1.0 - rest);
 }
 
+// The city's kinds (as pipes.vert's).
+const float K_NONE = 0.0, K_TOWER = 1.0, K_RUNWAY = 2.0, K_CHIMNEY = 3.0, K_PYRAMID = 4.0,
+            K_SHAFT = 5.0, K_STATION = 6.0, K_TANK = 7.0, K_BRIDGE = 8.0, K_LOW = 9.0;
+
+// A box face's edges, bevelled: falling away over the last few
+// thousandths of a unit to each edge (not the foot of a wall).
+float bevel(vec4 panel, bool roof)
+{
+    float e = roof ? min(panel.z - abs(panel.x), panel.w - abs(panel.y))
+                   : min(panel.z - abs(panel.x), panel.w - panel.y);
+    return -0.004 * (1.0 - smoothstep(0.0, 0.007, e));
+}
+
 float hash11(float x)
 {
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
@@ -227,36 +241,81 @@ void MAIN()
         col = vec3(0.0);
         glow = tint * (0.3 + 0.7 * ndv) * (0.45 + 2.2 * pulse);
     } else if (vLayer > 3.5) {
-        // A building: dark metal, darker low down among the pipes, with
-        // rows of windows up its sides, some of them lit.
+        // The city: dark metal, darker low down among the pipes. What
+        // glows depends on what it is (pipes.vert's K_ kinds).
+        float kind = floor(vKind.x + 0.5), part = vKind.y;
+        bool lathe = part > 4.5;
+        bool roof = vFace.z > 0.5 && !lathe;
         vec3 metal = mix(0.005, 0.017, vTone) * BODY;
         float ao = mix(0.2, 1.0, smoothstep(0.1, 0.45, vHeight));
-        // Roofs keep their relief much farther off, fading out slowly.
-        bool roof = vFace.z > 0.5;
-        float px = length(fwidth(vWorld));
-        float roofDetail = 1.0 - smoothstep(0.006, 0.03, px);
-        N = bump(N, vWorld, buildingRelief(vPanel, roof, vBox.y, detail) * (roof ? 0.35 * roofDetail : detail));
+        if (!lathe) {
+            // Boxes: bevelled edges, and their faces' relief. Roofs keep
+            // their relief much farther off, fading out slowly.
+            float px = length(fwidth(vWorld));
+            float roofDetail = 1.0 - smoothstep(0.006, 0.03, px);
+            float edgeFade = 1.0 - smoothstep(0.01, 0.05, px);
+            float relief = buildingRelief(vPanel, roof, vBox.y, detail) * (roof ? 0.35 * roofDetail : detail)
+                         + bevel(vPanel, roof) * edgeFade;
+            N = bump(N, vWorld, relief);
+        }
         col = shade(metal, N, V, dist, ao, roof ? 0.18 : 0.6);   // roofs glint less
 
+        vec3 warm = vec3(1.0, 0.72, 0.42), cool = mix(BLUE, GREEN, 0.4);
         if (vBox.z > 0.5) {
             // A mast: a light blinking at its tip.
             float ph = fract(flow * 11.0 / 96.0 + vBox.z);   // ~0.8 Hz, whole in the wrap
             float blink = smoothstep(0.0, 0.04, ph) * smoothstep(0.22, 0.1, ph);
             float tip = smoothstep(vBox.x - 0.02, vBox.x - 0.012, vFace.y);
             glow = vec3(1.0, 0.22, 0.1) * (0.1 + 2.0 * blink) * tip;
-        } else if (vFace.z < 0.5) {
+        } else if (lathe) {
+            float k = vFace.x;
+            if (kind == K_CHIMNEY && vFace.z > 0.5) {
+                // Embers down the stack.
+                glow = vec3(1.0, 0.35, 0.08) * 0.25 * smoothstep(6.5, 9.0, k);
+            } else if (kind == K_PYRAMID) {
+                // A beacon at the very tip.
+                glow = cool * 0.8 * smoothstep(vBox.x - 0.012, vBox.x - 0.004, vFace.y);
+            } else if (kind == K_SHAFT && vFace.z > 0.5) {
+                // Down the hole it's dark, with a faint glow far down.
+                col *= smoothstep(0.0, 0.3, vFace.y);
+                glow = BLUE * 0.06 * (1.0 - smoothstep(0.0, 0.06, vFace.y));
+            } else if (kind == K_STATION && k > 4.5 && k < 7.5) {
+                // The harvester's dish flares as a pulse passes along its cable.
+                float id = vBox.y;
+                float ph = fract((vFlowS - flow) / PULSE_SPACING + hash11(id));
+                float pulse = smoothstep(0.85, 1.0, ph) + smoothstep(0.08, 0.0, ph);
+                vec3 tint = mix(BLUE, GREEN, hash11(id + 7.0));
+                glow = tint * (0.1 + 2.0 * pulse);
+            } else if (kind == K_TANK && k > 3.5 && k < 4.5) {
+                glow = warm * 0.5 * step(fract(vPanel.x * 6.0), 0.15);
+            }
+        } else if (kind == K_RUNWAY && part < 0.5 && roof) {
+            // A runway: a dashed line down the middle, and lights along
+            // its edges chasing towards the far end.
+            vec2 p = vPanel.xy, hw = vPanel.zw;
+            float dash = step(abs(p.y), 0.003) * step(fract(p.x / 0.05), 0.5);
+            float edge = step(hw.y - abs(p.y), 0.008) * step(abs(fract(p.x / 0.03) - 0.5), 0.15);
+            float chase = pow(fract(p.x / 0.5 - flow * 0.08), 8.0);
+            glow = vec3(0.8, 0.9, 1.0) * 0.25 * dash + cool * edge * (0.15 + 1.5 * chase);
+        } else if (kind == K_STATION && !roof) {
+            // Its housings: a lit stripe.
+            glow = mix(BLUE, GREEN, hash11(vBox.y + 7.0)) * 0.5 * step(abs(vFace.y - 0.15), 0.006);
+        } else if (kind == K_BRIDGE && part < 0.5 && !roof) {
+            // A bridge: a row of small lights along its sides.
+            glow = warm * 0.6 * step(abs(fract(vFace.x / 0.03) - 0.5), 0.12) * step(abs(vPanel.y - 0.011), 0.004);
+        } else if (!roof && (kind == K_TOWER || kind == K_LOW || (kind == K_RUNWAY && part > 1.5))) {
             // Windows: a grid of floors and bays, from just off the ground
             // to just under the roof. Far off, their average.
             vec2 g = vec2(vFace.x / 0.02, vFace.y / 0.025);
             vec2 cell = floor(g), fr = fract(g);
             float pane = step(0.28, fr.x) * step(fr.x, 0.72) * step(0.3, fr.y) * step(fr.y, 0.72);
-            float r = hash3(vec3(cell, vBox.y * 731.0));
-            float lit = step(r, 0.32);
+            float r = hash3(vec3(cell, vBox.y * 731.0 + part));
+            float lit = step(r, kind == K_LOW ? 0.18 : 0.32);
             float px = max(fwidth(g.x), fwidth(g.y));
             float near = 1.0 - smoothstep(0.35, 0.9, px);
             float on = mix(0.32 * 0.2, pane * lit, near)
-                     * step(0.06, vFace.y) * step(vFace.y, vBox.x - 0.02);
-            vec3 warm = vec3(1.0, 0.72, 0.42), cool = mix(BLUE, GREEN, 0.4);
+                     * step(0.06, vFace.y) * step(vFace.y, vBox.x - 0.02)
+                     * (part > 0.5 && part < 1.5 ? 0.0 : 1.0);           // not on cornices
             vec3 tint = mix(warm, cool, step(0.5, fract(vBox.y * 7.0 + r * 3.0)));
             glow = tint * on * (0.35 + 0.65 * fract(r * 13.7));
         }
