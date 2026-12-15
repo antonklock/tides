@@ -115,6 +115,57 @@ float buildingRelief(vec4 panel, bool roof, float id, float fine)
     return 0.0015 * ledge + 0.0008 * pilaster - 0.001 * pane - 0.003 * seam;
 }
 
+// Volumetric fog: march the ray from the ship to here in 8 steps through
+// fog of uneven density (3D noise, fixed in the world and drifting
+// slowly, so the ship flies through its wisps): thin (fogNear) right up
+// to the ship, thickening from fogStart. Steps are closer near the ship. Each
+// step dims what's behind it and adds a little of the fog's own light:
+// fogLight, scattered from the light ahead, so strongest looking down the
+// pipe. On average it thickens as the plain fog did (63% at fogStart +
+// fogRange).
+float fogNoise(vec3 p)
+{
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = hash3(i), n100 = hash3(i + vec3(1, 0, 0));
+    float n010 = hash3(i + vec3(0, 1, 0)), n110 = hash3(i + vec3(1, 1, 0));
+    float n001 = hash3(i + vec3(0, 0, 1)), n101 = hash3(i + vec3(1, 0, 1));
+    float n011 = hash3(i + vec3(0, 1, 1)), n111 = hash3(i + vec3(1, 1, 1));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
+               mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+}
+
+vec3 volumetricFog(vec3 col, vec3 dir, float dist)
+{
+    float len = min(dist, 34.0);
+    float jitter = hash3(floor(vWorld * 97.0));     // breaks up banding between steps
+    float ahead = max(dot(dir, normalize(CAMERA_DIRECTION)), 0.0);
+    vec3 light = fogColor * fogColor + fogLight * fogLight * (0.12 + 1.6 * pow(ahead, 6.0));
+    vec3 drift = vec3(0.13, 0.05, -0.09) * fogTime;
+    float T = 1.0;
+    vec3 S = vec3(0.0);
+    float tPrev = 0.0;
+    for (int i = 0; i < 8; i++) {
+        float u = (float(i) + jitter) / 8.0;
+        float tEnd = len * (float(i) + 1.0) / 8.0 * (float(i) + 1.0) / 8.0;
+        float t = len * u * u;
+        float dt = tEnd - tPrev;
+        tPrev = tEnd;
+        vec3 p = CAMERA_POSITION + fogOrigin + dir * t;
+        float wisp = fogNoise(p * 0.45 + drift) * 0.65 + fogNoise(p * 1.3 - drift * 1.7) * 0.35;
+        float density = (1.0 + fogWisps * (2.0 * wisp - 1.0))
+                      * (fogNear + 2.0 * max(t - fogStart, 0.0) / (fogRange * fogRange));
+        float a = exp(-max(density, 0.0) * dt);
+        // Near the ship the fog mostly veils; its glow builds with distance.
+        S += T * (1.0 - a) * light * mix(0.12, 1.0, smoothstep(3.0, 16.0, t));
+        T *= a;
+    }
+    // Past the march, the plain fog takes the rest.
+    float far0 = max(len - fogStart, 0.0) / fogRange, far1 = max(dist - fogStart, 0.0) / fogRange;
+    float rest = exp(-(far1 * far1 - far0 * far0) - fogNear * (dist - len));
+    return (col * T + S) * rest + light * (1.0 - rest);
+}
+
 float hash11(float x)
 {
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
@@ -224,9 +275,7 @@ void MAIN()
     col *= exp(-dist * fogDensity);
     glow *= exp(-dist * fogDensity * 0.7);
     // Fog: clear near the ship, then everything, lights too, sinks into
-    // fogColor (squared: roughly linear, as col is).
-    float fogT = max(dist - fogStart, 0.0) / fogRange;
-    float fog = 1.0 - exp(-fogT * fogT);
-    col = mix(col + glow, fogColor * fogColor, fog) * intro;
+    // it (see volumetricFog).
+    col = volumetricFog(col + glow, -V, dist) * intro;
     FRAGCOLOR = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }

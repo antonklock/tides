@@ -125,6 +125,9 @@ Item {
         property color fogColor: "black"       // the fog everything sinks into with distance
         property real fogStart: 3.0            // clear up to here (units)
         property real fogRange: 9.0            // then thickening: 63% at start + range, 98% at start + 2 range
+        property color fogLight: "#123c78"     // the fog lit by the light ahead (scattered towards the ship)
+        property real fogWisps: 0.8            // how uneven the fog is (0: even)
+        property real fogNear: 0.022           // a thin fog right up to the ship, per unit (fogStart only holds back the thick part)
 
         // Straight length of a pipe at a junction. The arms only overlap near
         // the centre (branches at least ~50 degrees apart part within 2.5 radii),
@@ -973,6 +976,11 @@ Item {
                     property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
                     property real fogStart: scene.fogStart
                     property real fogRange: scene.fogRange
+                    property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                    property real fogWisps: scene.fogWisps
+                    property real fogNear: scene.fogNear
+                    property real fogTime: scene.time
+                    property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
                 }
 
@@ -1026,6 +1034,11 @@ Item {
                         property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
                         property real fogStart: scene.fogStart
                         property real fogRange: scene.fogRange
+                        property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                        property real fogWisps: scene.fogWisps
+                        property real fogNear: scene.fogNear
+                        property real fogTime: scene.time
+                        property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
                 }
@@ -1088,6 +1101,11 @@ Item {
                     property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
                     property real fogStart: scene.fogStart
                     property real fogRange: scene.fogRange
+                    property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                    property real fogWisps: scene.fogWisps
+                    property real fogNear: scene.fogNear
+                    property real fogTime: scene.time
+                    property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
                 }
 
@@ -1140,6 +1158,11 @@ Item {
                         property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
                         property real fogStart: scene.fogStart
                         property real fogRange: scene.fogRange
+                        property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                        property real fogWisps: scene.fogWisps
+                        property real fogNear: scene.fogNear
+                        property real fogTime: scene.time
+                        property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
                 }
@@ -1194,6 +1217,11 @@ Item {
                         property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
                         property real fogStart: scene.fogStart
                         property real fogRange: scene.fogRange
+                        property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                        property real fogWisps: scene.fogWisps
+                        property real fogNear: scene.fogNear
+                        property real fogTime: scene.time
+                        property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
                 }
