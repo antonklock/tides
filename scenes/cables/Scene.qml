@@ -89,7 +89,7 @@ Item {
         property real revision: root.revision
 
         // ------------------------------------------------------------- tweaks
-        property real speed: 2.4               // camera, world units per second
+        property real speed: 1.2               // camera, world units per second
         property real tubeRadius: 1.0          // the pipes
         property real hubRadius: 1.75          // the junction chambers
         property real continueChance: 0.35     // a node is a plain joint, not a junction
@@ -105,7 +105,7 @@ Item {
         // back the other way (reverseChance per turn, at least two turns
         // apart, never into a flair). It only ever moves forward along the centre line,
         // never off it.
-        property real rollSpeed: 0.3           // radians per second
+        property real rollSpeed: 0.15          // radians per second
         property real rollVariation: 0.5
         property real turnHold: 0.35           // spin through a turn's middle, against its pace (0 stops)
         property real reverseChance: 0.2
@@ -249,7 +249,9 @@ Item {
                 const side = rotate(e1, dIn, az);
                 arms.push(norm(add(mul(dIn, Math.cos(cone)), mul(side, Math.sin(cone)))));
             }
-            const hub = { pos: p, arms: arms, taken: 1 + Math.floor(r() * n), stubs: [] };
+            const hub = { pos: p, arms: arms, taken: 1 + Math.floor(r() * n), stubs: [],
+                          // Its lining's own pattern, from where it is.
+                          seed: Math.floor(Math.abs(p[0] * 12.9898 + p[1] * 78.233 + p[2] * 37.719) % 397) * 2 };
             hub.turn = makeTurn(r, perpTo(arms[hub.taken], dIn), true);
             hub.u = { arms: armUniforms(arms) };
             return hub;
@@ -823,6 +825,70 @@ Item {
             }
         }
 
+        // A junction's collars, one per arm (NORMAL.y), each with its fittings:
+        // the collar itself (layer 5, a lathe), small buildings on it (layer
+        // 6: like the walls' buildings, VERTEX = corner, face, tier; UV1.x
+        // which one) and pipes along it (layer 7: arcs round the ring, then
+        // feeders down into the chamber's wall; UV1.x which one). See
+        // pipes.vert.
+        readonly property int collarBuildings: 28
+        readonly property int collarArcs: 12
+        readonly property int collarFeeders: 8
+
+        ProceduralMesh {
+            id: collarBlock
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                const tubeAt = (layer, arm, n, sides, rings) => {
+                    const first = pos.length;
+                    for (let k = 0; k < rings; k++) {
+                        for (let m = 0; m < sides; m++) {
+                            pos.push(Qt.vector3d(m, k, layer));
+                            nrm.push(Qt.vector3d(layer, arm, 0));
+                            uv.push(Qt.vector2d(k / (rings - 1), m / sides));
+                            uv1.push(Qt.vector2d(n, 0));
+                        }
+                    }
+                    for (let k = 0; k < rings - 1; k++) {
+                        for (let m = 0; m < sides; m++) {
+                            const a = first + k * sides + m, b = first + k * sides + (m + 1) % sides;
+                            idx.push(a, a + sides, b, b, a + sides, b + sides);
+                        }
+                    }
+                };
+                for (let arm = 0; arm < 5; arm++) {
+                    tubeAt(5, arm, 0, 64, 10);
+                    for (let n = 0; n < scene.collarBuildings; n++) {
+                        for (let tier = 0; tier < 3; tier++) {
+                            for (let face = 0; face < 5; face++) {
+                                const first = pos.length;
+                                for (let c = 0; c < 4; c++) {
+                                    pos.push(Qt.vector3d(c, face, tier));
+                                    nrm.push(Qt.vector3d(6, arm, 0));
+                                    uv.push(Qt.vector2d(0, 0));
+                                    uv1.push(Qt.vector2d(n, 0));
+                                }
+                                idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                            }
+                        }
+                    }
+                    for (let n = 0; n < scene.collarArcs; n++) tubeAt(7, arm, n, 6, 28);
+                    for (let n = 0; n < scene.collarFeeders; n++)
+                        tubeAt(7, arm, scene.collarArcs + n, 6, 9);
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
+        InstanceList {
+            id: oneBlock
+            instances: [ InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) } ]
+        }
+
         // The blocks along a pipe, one instance each (INSTANCE_DATA.x).
         InstanceList {
             id: liningBlocks
@@ -845,7 +911,7 @@ Item {
                                          sOffset: 0, startArm: -1, u: tubeUniforms({
             b: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]], d0: [0, 0, 1], d1: [0, 0, 1],
             up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
-        readonly property var noHub: ({ pos: [0, 0, 0], u: { arms: armUniforms([]) } })
+        readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, u: { arms: armUniforms([]) } })
 
         // ---------------------------------------------------------- the pipes
         Repeater3D {
@@ -914,6 +980,8 @@ Item {
                         vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
                         fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
 
+                        property real isHub: 0
+                        property real hubSeed: 0
                         property real tubeRadius: scene.tubeRadius
                         property real hubRadius: scene.hubRadius
                         property real leadLen: scene.lead
@@ -1009,6 +1077,107 @@ Item {
                     property real flow: scene.flow
                     property real fogDensity: scene.fogDensity
                     property real intro: scene.intro
+                }
+
+                // Its lining: small pipes and buildings.
+                Model {
+                    geometry: liningBlock
+                    instancing: liningBlocks
+                    materials: CustomMaterial {
+                        shadingMode: CustomMaterial.Unshaded
+                        cullMode: Material.NoCulling
+                        vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
+                        fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
+
+                        property real isHub: 1
+                        property real tubeRadius: scene.tubeRadius
+                        property real hubRadius: scene.hubRadius
+                        property real leadLen: scene.lead
+                        property real tubeLen: Math.PI * scene.hubRadius
+                        property real hubSeed: hub.h.seed
+                        property real leadA: 0
+                        property real leadB: 0
+                        property real bezLen: 1
+                        property vector3d b0: Qt.vector3d(0, 0, 0)
+                        property vector3d b1: Qt.vector3d(0, 0, 0)
+                        property vector3d b2: Qt.vector3d(0, 0, 0)
+                        property vector3d b3: Qt.vector3d(0, 0, 1)
+                        property vector3d d0: Qt.vector3d(0, 0, 1)
+                        property vector3d d1: Qt.vector3d(0, 0, 1)
+                        property vector3d refUp: Qt.vector3d(0, 1, 0)
+                        property vector3d endPos: Qt.vector3d(0, 0, 1)
+                        property real sOffset: 0
+
+                        property vector4d hubA: Qt.vector4d(0, 0, 0, 1)
+                        property vector4d armA0: hub.h.u.arms[0]
+                        property vector4d armA1: hub.h.u.arms[1]
+                        property vector4d armA2: hub.h.u.arms[2]
+                        property vector4d armA3: hub.h.u.arms[3]
+                        property vector4d armA4: hub.h.u.arms[4]
+                        property real ownArmA: -1
+                        property vector4d hubB: Qt.vector4d(0, 0, 0, 0)
+                        property vector4d armB0: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB1: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB2: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB3: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB4: Qt.vector4d(0, 0, 1, 0)
+                        property real ownArmB: -1
+
+                        property real flow: scene.flow
+                        property real fogDensity: scene.fogDensity
+                        property real intro: scene.intro
+                    }
+                }
+
+                // The collars over the seams where the arms meet it, with
+                // their fittings.
+                Model {
+                    geometry: collarBlock
+                    instancing: oneBlock
+                    materials: CustomMaterial {
+                        shadingMode: CustomMaterial.Unshaded
+                        cullMode: Material.NoCulling
+                        vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
+                        fragmentShader: Qt.resolvedUrl("pipes.frag") + "?rev=" + scene.revision
+
+                        property real isHub: 1
+                        property real tubeRadius: scene.tubeRadius
+                        property real hubRadius: scene.hubRadius
+                        property real leadLen: scene.lead
+                        property real tubeLen: Math.PI * scene.hubRadius
+                        property real hubSeed: hub.h.seed
+                        property real leadA: 0
+                        property real leadB: 0
+                        property real bezLen: 1
+                        property vector3d b0: Qt.vector3d(0, 0, 0)
+                        property vector3d b1: Qt.vector3d(0, 0, 0)
+                        property vector3d b2: Qt.vector3d(0, 0, 0)
+                        property vector3d b3: Qt.vector3d(0, 0, 1)
+                        property vector3d d0: Qt.vector3d(0, 0, 1)
+                        property vector3d d1: Qt.vector3d(0, 0, 1)
+                        property vector3d refUp: Qt.vector3d(0, 1, 0)
+                        property vector3d endPos: Qt.vector3d(0, 0, 1)
+                        property real sOffset: 0
+
+                        property vector4d hubA: Qt.vector4d(0, 0, 0, 1)
+                        property vector4d armA0: hub.h.u.arms[0]
+                        property vector4d armA1: hub.h.u.arms[1]
+                        property vector4d armA2: hub.h.u.arms[2]
+                        property vector4d armA3: hub.h.u.arms[3]
+                        property vector4d armA4: hub.h.u.arms[4]
+                        property real ownArmA: -1
+                        property vector4d hubB: Qt.vector4d(0, 0, 0, 0)
+                        property vector4d armB0: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB1: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB2: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB3: Qt.vector4d(0, 0, 1, 0)
+                        property vector4d armB4: Qt.vector4d(0, 0, 1, 0)
+                        property real ownArmB: -1
+
+                        property real flow: scene.flow
+                        property real fogDensity: scene.fogDensity
+                        property real intro: scene.intro
+                    }
                 }
             }
         }

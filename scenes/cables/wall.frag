@@ -39,6 +39,26 @@ VARYING vec3 vRound;
 const vec3 BLUE  = vec3(0.149, 0.733, 0.851);   // #26BBD9
 const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
 
+// The grade: every surface's own colour is a deep blue, kept dark (BODY,
+// times its shade), and catches the light in a pale blue sheen (SHEEN).
+const vec3 BODY  = vec3(0.16, 0.36, 1.0) * 0.6;
+const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
+
+// The light: far ahead down the pipe, shining back at the ship, so what
+// faces away from it is lit and edges catch a pale blue rim (fresnel),
+// brighter where they face the light. A little fill keeps the rest from
+// going quite black. base: the surface's colour; ao: how shut in it is.
+vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
+{
+    vec3 L = normalize(CAMERA_DIRECTION);
+    float nl = dot(N, L);
+    float key = max(nl, 0.0);
+    float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
+    float near = 1.0 / (1.0 + 0.05 * dist * dist);
+    return base * (0.04 + 3.0 * key * near) * ao
+         + SHEEN * fres * (0.06 + 1.4 * key) * rimK * (0.25 + 0.75 * near) * ao;
+}
+
 const float WRAP = 96.0;           // Scene.qml's wrapLength
 const float CABLES = 6.0;          // light cables round the pipe
 const float CABLE_RADIUS = 0.018;
@@ -241,18 +261,17 @@ void MAIN()
     vec3 col = vec3(0.0);
     if (!cableHit && bestH > -0.5) {
         float ndv = max(dot(bestN, V), 0.0);
-        vec3 metal = mix(vec3(0.006, 0.007, 0.009), vec3(0.030, 0.033, 0.040), bestTone);
+        vec3 metal = mix(0.006, 0.030, bestTone) * BODY;
         // Lower down the stack is more shut in, and each pipe darkens
         // towards its sides, where it meets what's under it.
         float ao = mix(0.15, 1.0, smoothstep(0.02, 0.2, bestH))
                  * mix(0.2, 1.0, sqrt(1.0 - bestK * bestK));
-        vec3 lit = metal * (0.08 + 2.4 * ndv * fall) * ao
-                 + vec3(0.50, 0.58, 0.68) * 0.3 * pow(ndv, 48.0) * fall * ao;
+        vec3 lit = shade(metal, bestN, V, dist, ao, 0.5);
         // Far off, an even tone instead of detail too fine to draw.
-        vec3 flatTone = vec3(0.012, 0.013, 0.016) * (0.08 + 1.4 * fall);
+        vec3 flatTone = 0.013 * BODY * (0.08 + 0.5 * fall);
         col = mix(flatTone, lit, bestDetail);
     } else if (!cableHit) {
-        col = vec3(0.004, 0.004, 0.005) * (0.12 + 1.6 * fall);
+        col = 0.004 * BODY * (0.12 + 0.6 * fall);
     }
 
     // Into the dark: the glow carries a little farther than the walls.
