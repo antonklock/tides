@@ -68,11 +68,12 @@ the web: its own uniforms, `roll()` and anything it draws on top
 
 cables' `web.js` draws the whole scene itself. Its network, camera and roll
 code is `Scene.qml`'s, as it is there; its meshes are the same
-ProceduralMesh builders; and `wall.vert`, `wall.frag`, `pipes.vert`,
-`pipes.frag` and `effect.frag` are loaded unchanged, with a prelude standing
-in for Qt Quick 3D's built-in names (`VERTEX`, `INSTANCE_DATA`,
-`CAMERA_POSITION`, `FRAGCOLOR`, ...). Adding a material property in
-`Scene.qml` means adding it to `MATERIAL` there too. As in Qt, the view is
+ProceduralMesh builders; and its shaders (`wall.*`, `pipes.*`, `space.*`
+and `effect.frag`) are loaded unchanged, with a prelude standing in for Qt
+Quick 3D's built-in names (`VERTEX`, `INSTANCE_DATA`, `CAMERA_POSITION`,
+`FRAGCOLOR`, ...). Adding a material property in `Scene.qml` means adding
+it to `MATERIALS` there too, and a new mesh or Model means adding it to
+`render()`. As in Qt, the view is
 drawn with 4x MSAA into a layer with the cockpit on top, and the glow and
 grain read its mipmaps.
 

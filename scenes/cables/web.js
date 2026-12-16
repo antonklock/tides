@@ -1,11 +1,12 @@
 // cables for the web (web/tides.js): Scene.qml in WebGL 2. Keep the two in
 // step.
 //
-// The network, the camera's path, its roll and the cockpit's sway (from
-// rng() to roll() below) are Scene.qml's own code, as it was there, with
-// Qt's vector types as plain arrays. The meshes are its ProceduralMesh
-// builders. The shaders are the same files Qt Quick 3D compiles (wall.vert,
-// wall.frag, pipes.vert, pipes.frag), given a prelude here that stands in for
+// The View3D's tweaks, biomes, space, the network, the camera's path, its
+// roll and the cockpit's sway (from `let speed` to roll() below) are
+// Scene.qml's own code, as it is there, with Qt's vector types as plain
+// arrays and its properties as variables. The meshes are its ProceduralMesh
+// builders. The shaders are the same files Qt Quick 3D compiles (wall.*,
+// pipes.*, space.*), given a prelude here that stands in for
 // Quick3D's: its built-in names (VERTEX, UV0, INSTANCE_DATA, MODEL_MATRIX,
 // CAMERA_POSITION, FRAGCOLOR, ...), the materials' properties as uniforms,
 // and VARYING. Then, as in Qt, the view is drawn with 4x MSAA into a layer
@@ -18,49 +19,62 @@
 export const custom = true;     // no scene.frag: render() draws it all
 
 // ------------------------------------------------------------ the tweaks
-// As in Scene.qml (root's, then the View3D's).
+// Root's, as in Scene.qml. The View3D's are in create(), with its code.
 const glow = 0.6, grain = 0.12, grainSize = 1.6, grainColour = 0.25;
 const cockpitZoom = 1.22, cockpitDrop = 0.06, cockpitShift = 0.06, cockpitTilt = 3.0,
       cockpitSpring = 3.0, windowCentre = 0.30, viewAngle = 55;
 const drop = Math.min(cockpitDrop, (cockpitZoom - 1) / 2 - 0.05);
 
-const speed = 1.2, tubeRadius = 1.0, hubRadius = 1.75, continueChance = 0.35, flowSpeed = 7.0;
-const rollSpeed = 0.15, rollVariation = 0.5, turnHold = 0.35, reverseChance = 0.2,
-      minBend = 8, maxRollRate = 0.5, maxFlairRate = 0.9;
-const flairChance = 0.3, flairEnd = [-1.75, 2.75];
-const smoothing = 0.5, cornerCut = 5.5;
-const fogDensity = 0.14, fogColor = [0, 0, 0], fogStart = 3.0, fogRange = 9.0,
-      fogLight = [0x12 / 255, 0x3c / 255, 0x78 / 255], fogWisps = 0.8, fogNear = 0.022;
-const lead = 8.0, wrapLength = 96.0;
-const tubeSlots = 24, hubSlots = 8;
-
 // The meshes' sizes.
 const along = 192, around = 64;
 const liningLayers = [
-    { cellsAlong: 4, cellsRound: 6, sides: 10, pipes: 1 },
-    { cellsAlong: 8, cellsRound: 12, sides: 7, pipes: 2 },
-    { cellsAlong: 16, cellsRound: 24, sides: 5, pipes: 2 },
+    { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
+    { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
+    { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 },
 ];
 const liningRings = 8, cityAlong = 8, cityRound = 18, blocksPerPipe = 10;
 const collarBuildings = 28, collarArcs = 12, collarFeeders = 8;
+const cityFittings = 92, nearFittings = 28;
 
-const SHADERS = ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag"];
+const SHADERS = ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag", "space.vert", "space.frag"];
 
-// The materials' properties (Scene.qml's CustomMaterials), as uniforms.
-const MATERIAL = {
-    float: ["isHub", "hubSeed", "tubeRadius", "hubRadius", "leadLen", "tubeLen", "leadA", "leadB",
-            "bezLen", "sOffset", "ownArmA", "ownArmB", "flow", "fogDensity", "fogStart", "fogRange",
-            "fogWisps", "fogNear", "fogTime", "intro"],
-    vec3: ["b0", "b1", "b2", "b3", "d0", "d1", "refUp", "endPos", "fogColor", "fogLight", "fogOrigin"],
+// The materials' properties (Scene.qml's CustomMaterials), as uniforms:
+// those all three share, then each one's own.
+const FOG = {
+    float: ["fogStart", "fogRange", "fogWisps", "fogNear", "fogGlowNear", "fogGlowFar", "fogTime", "intro"],
+    vec3: ["fogColor", "fogLight", "fogOrigin"],
+    vec4: ["planet"],
+};
+const PIPE = {
+    float: ["isHub", "tubeRadius", "hubRadius", "leadLen", "tubeLen", "leadA", "leadB", "bezLen", "sOffset",
+            "ownArmA", "ownArmB", "flow", "fogDensity", "darkNear", "darkFar", "nearSurfaces", "nearLights",
+            "brightLights", "crush"],
+    vec3: ["b0", "b1", "b2", "b3", "d0", "d1", "refUp", "endPos"],
     vec4: ["hubA", "armA0", "armA1", "armA2", "armA3", "armA4",
            "hubB", "armB0", "armB1", "armB2", "armB3", "armB4"],
 };
-const UNIFORMS = Object.entries(MATERIAL).flatMap(([t, names]) => names.map((n) => [n, t]));
-const declarations = UNIFORMS.map(([n, t]) => `uniform ${t} ${n};`).join("\n");
+const MATERIALS = {
+    wall: [FOG, PIPE],
+    pipes: [FOG, PIPE, {
+        float: ["hubSeed", "nearFirst", "fineFirst", "hasEnergy", "hasCity", "pipeLight", "grimeBump",
+                "grimeAmount", "cityLight"],
+        vec2: ["opens"],
+    }],
+    space: [FOG, {
+        float: ["isSky", "planetRadius", "planetSeed", "mouthLight", "starLight"],
+        vec2: ["openReal"],
+        vec3: ["top", "east", "tint0", "tint1", "tint2", "tint3"],
+        vec4: [...Array(12).keys()].map((i) => `mouth${i}`),
+    }],
+};
+const UNIFORMS = {};
+for (const [kind, parts] of Object.entries(MATERIALS))
+    UNIFORMS[kind] = parts.flatMap((m) => Object.entries(m).flatMap(([t, names]) => names.map((n) => [n, t])));
+const declare = (kind) => UNIFORMS[kind].map(([n, t]) => `uniform ${t} ${n};`).join("\n");
 
 // Quick3D's side of a custom material's shaders, for GLSL ES 3.00. `#line 1`
 // keeps the error messages' line numbers those of the file.
-const VERTEX_PRELUDE = `#version 300 es
+const vertexPrelude = (kind) => `#version 300 es
 precision highp float;
 precision highp int;
 layout(location = 0) in vec3 qt_vertex;
@@ -72,7 +86,7 @@ uniform mat4 qt_modelMatrix;
 uniform mat4 qt_mvp;
 uniform vec3 qt_cameraPosition;
 uniform vec3 qt_cameraDirection;
-${declarations}
+${declare(kind)}
 #define VARYING out
 #define VERTEX qt_vertex
 #define NORMAL qt_normal
@@ -97,15 +111,16 @@ void main()
     gl_Position = POSITION;
 }
 `;
-const FRAGMENT_PRELUDE = `#version 300 es
+const fragmentPrelude = (kind) => `#version 300 es
 precision highp float;
 precision highp int;
 uniform vec3 qt_cameraPosition;
 uniform vec3 qt_cameraDirection;
-${declarations}
+${declare(kind)}
 out vec4 qt_fragColor;
 #define VARYING in
 #define FRAGCOLOR qt_fragColor
+#define FRAGCOORD gl_FragCoord
 #define CAMERA_POSITION qt_cameraPosition
 #define CAMERA_DIRECTION qt_cameraDirection
 #define MAIN main
@@ -157,29 +172,48 @@ function gridMesh() {
     return m;
 }
 
+// A tube of `sides` + 1 round (the seam twice) by `rings` long, with no
+// shape: what each vertex is part of (n) and where (t1), for pipes.vert.
+function tubeAt(m, z, n, t1, sides, rings) {
+    const first = m.count, row = sides + 1;
+    for (let k = 0; k < rings; k++)
+        for (let s = 0; s <= sides; s++)
+            m.vertex([s, k, z], n, [k / (rings - 1), s / sides], t1);
+    for (let k = 0; k < rings - 1; k++)
+        for (let s = 0; s < sides; s++) {
+            const a = first + k * row + s, b = a + 1;
+            m.idx.push(a, a + row, b, b, a + row, b + row);
+        }
+}
+
 // The lining's block (see Scene.qml): tubes of `sides` round by `rings`
-// long, placed by pipes.vert.
-function liningMesh() {
+// long, placed by pipes.vert; finer by the ship.
+function liningMesh(fine) {
     const m = meshBuilder();
-    const tubeAt = (layer, slot, cellAlong, cellRound, sides, rings) => {
-        const first = m.count;
-        for (let k = 0; k < rings; k++)
-            for (let s = 0; s <= sides; s++)
-                m.vertex([s, k, layer], [layer, slot, 0], [k / (rings - 1), s / sides], [cellAlong, cellRound]);
-        const row = sides + 1;
-        for (let k = 0; k < rings - 1; k++)
-            for (let s = 0; s < sides; s++) {
-                const a = first + k * row + s, b = a + 1;
-                m.idx.push(a, a + row, b, b, a + row, b + row);
-            }
-    };
     liningLayers.forEach((L, layer) => {
         for (let j = 0; j < L.cellsAlong; j++)
             for (let i = 0; i < L.cellsRound; i++)
                 for (let slot = 0; slot < L.pipes; slot++)
-                    tubeAt(layer, slot, j, i, L.sides, liningRings);
+                    tubeAt(m, layer, [layer, slot, fine ? 1 : 0], [j, i], fine ? L.fineSides : L.sides,
+                           fine ? L.fineRings : liningRings);
     });
-    for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, 6, liningRings);
+    for (let c = 0; c < 6; c++) tubeAt(m, 3, [3, 0, fine ? 1 : 0], [0, c], fine ? 14 : 6, fine ? 33 : liningRings);
+    return m;
+}
+
+// Small pipes riding on one block of the lining's bigger ones.
+function ridersMesh() {
+    const m = meshBuilder();
+    const big = liningLayers[0], mid = liningLayers[1];
+    for (let j = 0; j < big.cellsAlong; j++)
+        for (let i = 0; i < big.cellsRound; i++) {
+            for (let n = 0; n < 9; n++) tubeAt(m, 13, [13, n, 0], [j, i], 6, 18);
+            for (let n = 0; n < 3; n++) tubeAt(m, 14, [14, n, 0], [j, i], 5, 25);
+        }
+    for (let j = 0; j < mid.cellsAlong; j++)
+        for (let i = 0; i < mid.cellsRound; i++)
+            for (let on = 0; on < mid.pipes; on++)
+                for (let n = 0; n < 6; n++) tubeAt(m, 15, [15, n, on], [j, i], 5, 25);
     return m;
 }
 
@@ -210,8 +244,8 @@ function collarMesh() {
         tubeAt(5, arm, 0, 64, 10);
         for (let n = 0; n < collarBuildings; n++)
             for (let tier = 0; tier < 3; tier++) boxFaces(m, tier, [6, arm, 0], [n, 0]);
-        for (let n = 0; n < collarArcs; n++) tubeAt(7, arm, n, 6, 28);
-        for (let n = 0; n < collarFeeders; n++) tubeAt(7, arm, collarArcs + n, 6, 9);
+        for (let n = 0; n < collarArcs; n++) tubeAt(7, arm, n, 12, 40);
+        for (let n = 0; n < collarFeeders; n++) tubeAt(7, arm, collarArcs + n, 12, 21);
     }
     return m;
 }
@@ -232,6 +266,68 @@ function cityMesh() {
                     m.idx.push(a, a + sides + 1, b, b, a + sides + 1, b + sides + 1);
                 }
         }
+    return m;
+}
+
+// The fittings of one row of lots round the wall.
+function fittingsMesh() {
+    const m = meshBuilder();
+    for (let i = 0; i < cityRound; i++)
+        for (let n = 0; n < cityFittings; n++) boxFaces(m, 0, [12, n, 0], [0, i]);
+    return m;
+}
+
+// The planet's parts (UV1.x; see space.vert): its ground (0), the blocks on
+// it (1), and at each opening blocks (2), a rim (3) and pipes (4).
+function planetMesh() {
+    const m = meshBuilder();
+    const put = (x, y, z, nx, ny, nz, u, v, part, more = 0) => m.vertex([x, y, z], [nx, ny, nz], [u, v], [part, more]);
+    const quads = (first, rows, cols) => {
+        for (let i = 0; i < rows; i++)
+            for (let j = 0; j < cols; j++) {
+                const a = first + i * (cols + 1) + j, b = a + cols + 1;
+                m.idx.push(a, b, a + 1, a + 1, b, b + 1);
+            }
+    };
+    for (let i = 0; i <= 64; i++)
+        for (let j = 0; j <= 128; j++)
+            put(0, 0, 0, 0, 1, 0, Math.pow(i / 64, 1.3), j / 128, 0);
+    quads(0, 64, 128);
+    const box = (u, v, part) => {
+        for (const [n, a, b] of [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                 [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [1, 0, 0], [0, 1, 0]],
+                                 [[0, 1, 0], [1, 0, 0], [0, 0, 1]]]) {
+            const first = m.count;
+            for (const s of [-1, 1])
+                for (const t of [-1, 1]) {
+                    const c = [0, 1, 2].map((k) => n[k] + a[k] * s + b[k] * t);
+                    put(c[0], c[1] > 0 ? 1 : 0, c[2], n[0], n[1], n[2], u, v, part);
+                }
+            quads(first, 1, 1);
+        }
+    };
+    for (let i = -20; i < 20; i++)
+        for (let j = -20; j < 20; j++) box(i, j, 1);
+    for (let k = 0; k < 12; k++) {
+        for (let n = 0; n < 18; n++) box(k, n, 2);
+        const sides = k < 2 ? 12 : 5, rings = k < 2 ? 72 : 30, count = k < 2 ? 58 : 34;
+        for (let n = 0; n < count; n++) {
+            const first = m.count;
+            for (let r = 0; r <= rings; r++)
+                for (let j = 0; j <= sides; j++)
+                    put(r / rings, 0, j / sides * 2 * Math.PI, 0, 1, 0, k, n, 4, count);
+            quads(first, rings, sides);
+        }
+        const rim = [[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]];
+        for (let r = 0; r < rim.length - 1; r++) {
+            const [r0, h0] = rim[r], [r1, h1] = rim[r + 1], l = Math.hypot(r1 - r0, h1 - h0);
+            const first = m.count;
+            for (const [rr, h] of [rim[r], rim[r + 1]])
+                for (let j = 0; j <= 64; j++)
+                    put(rr, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, k, 0, 3);
+            quads(first, 1, 64);
+        }
+    }
     return m;
 }
 
@@ -291,17 +387,155 @@ function viewMatrix(p, right, up, forward) {
             d(right), d(up), d(z), 1];
 }
 
+const qv2 = (x, y) => [x, y];
 const qv3 = (x, y, z) => [x, y, z];
 const qv4 = (x, y, z, w) => [x, y, z, w];
 
 export default function create(ctx) {
     const { gl } = ctx;
 
-    // The scene's state, as the View3D's properties.
+    // The runner's time, intro and seed, and the camera. The rest of the
+    // View3D's state is declared with its code, below.
     let time = 0, intro = 0, seed = 0;
-    let tubes = [], hubs = [], origin = [0, 0, 0];
-    let net = null;
     let camPos = [0, 0, 0], camBasis = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
+
+    let speed = 1.8;               // camera, world units per second
+    let tubeRadius = 1.0;          // the pipes
+    let hubRadius = 1.75;          // the junction chambers
+    let continueChance = 0.35;     // a node is a plain joint, not a junction
+    let flowSpeed = 7.0;           // energy pulses, units per second
+    // The ship spins about its own axis as it flies, all the time, at
+    // about rollSpeed (drifting between
+    // (1 - rollVariation) and (1 + rollVariation) times that). It times the
+    // spin so that at the middle of each turn (a bend in a pipe, or the way
+    // it takes through a junction) the inside of the turn is straight above
+    // or below it, so it pitches up or down round it like a ship turning on
+    // its thrusters, and slows its spin through the turn (turnHold) to keep
+    // the pitch clean. Now and then it eases to a stop in a turn and spins
+    // back the other way (reverseChance per turn, at least two turns
+    // apart, never into a flair). It only ever moves forward along the centre line,
+    // never off it.
+    let rollSpeed = 0.15;          // radians per second
+    let rollVariation = 0.5;
+    let turnHold = 0.35;           // spin through a turn's middle, against its pace (0 stops)
+    let reverseChance = 0.2;
+    let minBend = 8;               // degrees: gentler bends aren't lined up for
+    let maxRollRate = 0.5;         // nor bends it would have to roll faster than this
+                                           // (on average, rad/s) to line up for in time
+    let maxFlairRate = 0.9;        // a flair can roll this fast (on average, rad/s)
+    // Flair: now and then the ship throws in an extra half roll on the way
+    // into a junction, ending somewhere between entering the chamber and
+    // just after leaving it (flairEnd, units from the centre). It rolls the
+    // way it always spins, and comes out pitching the other way.
+    let flairChance = 0.3;
+    let flairEnd = [-1.75, 2.75];   // chamber entrance .. just past its exit
+    let smoothing = 0.5;           // heading blur along a pipe, units (sigma)
+    let cornerCut = 5.5;           // camera's curve through a junction, units each side (< lead)
+    let fogDensity = 0.14;         // how fast the pipe fades into the dark
+    let fogColor = [0, 0, 0];       // the fog everything sinks into with distance
+    let fogStart = 1.5;            // clear up to here (units)
+    let fogRange = 7.0;            // then thickening: 63% at start + range, 98% at start + 2 range
+    let fogLight = [0x12 / 255, 0x3c / 255, 0x78 / 255];     // the fog lit by the light ahead (scattered towards the ship)
+    let fogWisps = 0.8;            // how uneven the fog is (0: even)
+    let fogNear = 0.022;           // a thin fog right up to the ship, per unit (fogStart only holds back the thick part)
+    let fogGlowNear = 2.0;         // the fog is dark up to here (units),
+    let fogGlowFar = 12.0;         // and glows in full from here
+    // The dark near the ship, as if the lights there were off: surfaces
+    // and lights are down to these fractions up to darkNear, and come
+    // back in full by darkFar.
+    let darkNear = 2.0;            // units
+    let darkFar = 11.0;
+    let nearSurfaces = 0.015;      // 1: no darker near the ship
+    let nearLights = 0.06;
+    // Contrast: a few lights (some windows, masts' tips, lamps) stay
+    // bright however near, and the darkest tones are pressed to black.
+    let brightLights = 2.0;        // their strength
+    let cityLight = 2.0;           // pools of light on the buildings, from their own lights
+    let grimeBump = 2.2;           // how rough the pipes' grime is
+    let grimeAmount = 0.9;         // and how dark (0: clean brown pipes)
+    let crush = 0.0022;            // how deep the blacks are pressed (linear light; 0: not)
+
+    // ----------------------------------------------------------- space
+    // Now and then a pipe comes out on a huge black planet, under the
+    // stars. The flight from there to another opening is a piece of
+    // the path like a pipe is, only with nothing round it: straight
+    // out, an arch over (its turn eased in and out), straight in. The
+    // pipes are all inside the planet, and so is the fog, so out here
+    // it's clear and the openings glow. Space.vert and space.frag draw
+    // the sky and the planet.
+    let spaceChance = 0.14;        // a pipe leads out there
+    let spaceApart = 4;             // with at least this many pipes in between
+    let planetRadius = 260;
+    let flightSpan = [22, 31];      // how far apart the two openings are
+    let flightLead = 5.0;          // straight out (and in) this far
+    let flightFlair = 0.5;         // chance of a half roll over the top
+    let mouthLight = 1.0;          // the light round the openings
+    let starLight = 1.0;
+    // The planet by the ship (its flight), or null.
+    let planet = null;
+    let openReal = qv2(1, 0);   // the way out's and way in's pipes are drawn (0..1)
+
+    // ---------------------------------------------------------- biomes
+    // What a pipe is like. Every way on from a junction picks its own at
+    // random (by weight), but with a chance of biomeStay just keeps that
+    // of the pipe it comes from, so the ride holds together. A pipe
+    // carrying straight on through a plain joint keeps its biome, and a
+    // junction's chamber has that of the pipe leading into it.
+    //   energy     the light cables, and the stations they end in
+    //   city       the buildings, with all that's on them
+    //   pipeLight  how much the lining itself is lit, in pools (the
+    //              city has lights of its own)
+    //   mouth      the light where it opens into space
+    const biomes = [
+        { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 4.5, mouth: "#ff8a3c" },
+        { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 4.0, mouth: "#2fd0e0" },
+        { name: "city",   weight: 1, energy: true,  city: true,  pipeLight: 0.0, mouth: "#ffd09a" }
+    ]
+    let biomeStay = 0.25;
+    let onlyBiome = "";          // a biome's name: every pipe is that (to work on one)
+
+    // The biome after `last` (null: the first).
+    function pickBiome(r, last) {
+        const x = r(), y = r();            // always two, so the stream stays in step
+        const only = biomes.find(b => b.name === onlyBiome);
+        if (only) return only;
+        if (last && x < biomeStay) return last;
+        let at = y * biomes.reduce((sum, b) => sum + b.weight, 0);
+        for (const b of biomes) {
+            at -= b.weight;
+            if (at < 0) return b;
+        }
+        return biomes[biomes.length - 1];
+    }
+
+    function setBiome(seg, biome) {
+        seg.biome = biome;
+        if (seg.endHub) seg.endHub.biome = biome;
+    }
+
+    // Straight length of a pipe at a junction. The arms only overlap near
+    // the centre (branches at least ~50 degrees apart part within 2.5 radii),
+    // and wall.frag tests the arms as straight cylinders this long.
+    const lead = 8.0;
+    // Wrap for distances along the path in the shaders: a multiple of the
+    // wall pattern's spacings (wall.frag) so the wrap doesn't show.
+    const wrapLength = 96.0;
+
+    // ---------------------------------------------------------- the network
+    // What's drawn: the pipe segments and junctions near the camera. Slots
+    // past the end of these lists are hidden.
+    let tubes = [];
+    let hubs = [];
+    let origin = [0, 0, 0];
+    let shipAt = 0;                // how far along the path the ship is, in whole lots
+    const lotLength = wrapLength / 23 / cityAlong;
+    const tubeSlots = 24;
+    const hubSlots = 8;
+
+    // Everything else: the path being followed (chain), the random stream
+    // that grows it, the camera's up vector. Not properties of their own, so
+    // changing them doesn't set off bindings.
+    let net = null;
 
     function rng(s) {
         // mulberry32: the same seed always gives the same network.
@@ -348,12 +582,13 @@ export default function create(ctx) {
     // it at right angles to the pipe all the way along). startHub/startArm:
     // the junction it leaves from and which of its arms it is, or null.
     // endKind: 0 open end (a pipe not taken), 1 plain joint, 2-4 a junction
-    // with that many ways on.
-    function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind) {
+    // with that many ways on, -1 out into space. fromSpace: it's entered
+    // from there.
+    function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind, fromSpace) {
         const range = (a, b) => a + (b - a) * r();
-        const leadA = startHub ? lead : 0.5;
-        const leadB = endKind >= 2 ? lead : 0.5;
-        const length = endKind === 0 ? range(20, 26) : range(12, 22);
+        const leadA = startHub || fromSpace ? lead : 0.5;
+        const leadB = endKind >= 2 || endKind < 0 ? lead : 0.5;
+        const length = endKind === 0 ? range(20, 26) : endKind < 0 || fromSpace ? range(20, 25) : range(12, 22);
 
         // Turn by 10-50 degrees about a random axis, and keep from climbing
         // or diving too steeply for long.
@@ -381,7 +616,7 @@ export default function create(ctx) {
             len: leadA + bezLen + leadB,
             p1: add(p0, endLocal), endLocal: endLocal,
             sOffset: sOffset, startHub: startHub, startArm: startArm,
-            endKind: endKind, endHub: null, start: 0
+            endKind: endKind, fromSpace: !!fromSpace, endHub: null, start: 0
         };
         // The frame's up vector where it ends (wall.vert's, at the end).
         seg.endUp = perpTo(up, d1);
@@ -443,25 +678,128 @@ export default function create(ctx) {
             hubA: seg.startHub ? qv4(0, 0, 0, 1) : qv4(0, 0, 0, 0),
             armsA: seg.startHub ? seg.startHub.u.arms : none,
             hubB: seg.endHub ? vec4(seg.endLocal, 1) : qv4(0, 0, 0, 0),
-            armsB: seg.endHub ? seg.endHub.u.arms : none
+            armsB: seg.endHub ? seg.endHub.u.arms : none,
+            // Where it opens into space: nothing of the city this near
+            // its start and end (0: it doesn't).
+            opens: qv2(seg.fromSpace ? 3.5 : 0, seg.endKind < 0 ? 3.5 : 0)
         };
     }
 
     // The next end for the path: a plain joint, or a junction with 2-4 ways
     // (2 most often).
     function pickEnd(r) {
+        if (net && ++net.sinceSpace > spaceApart && net.rs() < spaceChance) {
+            net.sinceSpace = 0;
+            return -1;
+        }
         if (r() < continueChance) return 1;
         const x = r();
         return x < 0.45 ? 2 : x < 0.8 ? 3 : 4;
     }
 
+    // Where (0..1) on a segment's Bezier the distance s along it is, so
+    // the ship keeps its pace round a bend.
+    function bendAt(seg, s) {
+        const n = 64;
+        if (!seg.bendLen) {
+            const l = [0];
+            let prev = seg.b[0];
+            for (let i = 1; i <= n; i++) {
+                const p = bez(seg.b, i / n);
+                l.push(l[i - 1] + Math.hypot(...sub(p, prev)));
+                prev = p;
+            }
+            seg.bendLen = l;
+        }
+        const l = seg.bendLen, want = Math.max(0, Math.min(1, s / seg.bezLen)) * l[n];
+        let lo = 0, hi = n;
+        while (hi - lo > 1) {
+            const m = (lo + hi) >> 1;
+            if (l[m] <= want) lo = m; else hi = m;
+        }
+        return (lo + (want - l[lo]) / (l[hi] - l[lo])) / n;
+    }
+
     // Point on segment seg at distance s along it, absolute.
     function segPoint(seg, s) {
         let q;
-        if (s <= seg.leadA) q = mul(seg.d0, s);
+        if (seg.curve && s > seg.leadA && s < seg.len - seg.leadB) {
+            const at = (s - seg.leadA) / seg.bezLen * (seg.curve.length - 1);
+            const i = Math.min(Math.floor(at), seg.curve.length - 2);
+            q = add(mul(seg.curve[i], 1 - at + i), mul(seg.curve[i + 1], at - i));
+        } else if (s <= seg.leadA) q = mul(seg.d0, s);
         else if (s >= seg.len - seg.leadB) q = sub(seg.endLocal, mul(seg.d1, seg.len - s));
-        else q = bez(seg.b, (s - seg.leadA) / seg.bezLen);
+        else q = bez(seg.b, bendAt(seg, s - seg.leadA));
         return add(seg.p0, q);
+    }
+
+    // The flight from the end of pipe `last`, out of its planet and back
+    // into it. The planet's surface is square to both pipes. The heading
+    // turns from straight out to straight in, in one plane, the same way
+    // in as out, so its second half is the mirror image of the first; its
+    // length is what brings the middle of it out over the point halfway
+    // between the two openings.
+    function makeFlight(last) {
+        const r = net.rs;
+        const range = (a, b) => a + (b - a) * r();
+        const out = last.d1, R = planetRadius;
+        const side = rotate(anyPerp(out), out, r() * 2 * Math.PI);
+        const apart = range(flightSpan[0], flightSpan[1]) / R;      // an angle, from the centre
+        const turn = Math.PI + apart;
+        const ease = (t) => t * t * (3 - 2 * t);
+        const n = 600, dirs = [];
+        let x = 0, y = 0;
+        for (let i = 0; i < n; i++) {
+            const a = turn * ease((i + 0.5) / n);
+            dirs.push(add(mul(out, Math.cos(a)), mul(side, Math.sin(a))));
+            if (i < n / 2) { x += Math.sin(a) / n; y += Math.cos(a) / n; }
+        }
+        const tan = Math.tan(apart / 2);
+        const length = (R + flightLead) * tan / (x - y * tan);
+        const curve = [mul(out, flightLead)];
+        for (const d of dirs) curve.push(add(curve[curve.length - 1], mul(d, length / n)));
+        const d1 = add(mul(out, Math.cos(turn)), mul(side, Math.sin(turn)));
+        const centre = sub(last.p1, mul(out, R));
+        const p1 = sub(centre, mul(d1, R));
+
+        // The ship lines up for the arch as it starts and stays so, but
+        // perhaps for a half roll over the top.
+        const turns = [], lineUp = (u, extraRoll, steady) => {
+            const a = turn * ease(u);
+            turns.push({ u: u, turn: { dir: sub(mul(side, Math.cos(a)), mul(out, Math.sin(a))),
+                                       junction: true, extraRoll: extraRoll, steady: steady, reverse: false } });
+        };
+        lineUp(0.2, 0, false);
+        if (r() < flightFlair) {
+            const at = range(0.32, 0.5);
+            lineUp(at, 0, true);
+            lineUp(at + 10 / length, Math.PI, true);
+        }
+        lineUp(0.92, 0, true);
+
+        const flight = {
+            flight: true, from: last.start, p0: last.p1, d0: out, d1: d1, up: last.endUp, curve: curve, turns: turns,
+            leadA: flightLead, leadB: flightLead, bezLen: length, len: length + 2 * flightLead,
+            p1: p1, endLocal: sub(p1, last.p1), endUp: perpTo(last.endUp, d1), sOffset: 0,
+            endKind: 1, endHub: null, start: 0,
+            centre: centre, seed: Math.floor(r() * 500), east: side,
+            top: norm(sub(out, d1)),
+            next: pickBiome(net.rb, last.biome)
+        };
+        // The openings: the way out, the way in, and others round about.
+        const all = [{ dir: out, biome: last.biome }, { dir: mul(d1, -1), biome: flight.next }];
+        const north = cross(flight.top, side);
+        for (let tries = 0; tries < 80 && all.length < 12; tries++) {
+            const far = (6 + 66 * Math.pow(r(), 1.6)) / R, az = range(0, 2 * Math.PI);
+            const dir = norm(add(mul(flight.top, Math.cos(far)),
+                                 mul(add(mul(side, Math.cos(az)), mul(north, Math.sin(az))), Math.sin(far))));
+            const biome = pickBiome(r, null);
+            if (all.every(m => Math.hypot(...sub(m.dir, dir)) * R > 11)) all.push({ dir: dir, biome: biome });
+        }
+        flight.mouths = [];
+        for (let i = 0; i < 12; i++)
+            flight.mouths.push(i < all.length ? vec4(all[i].dir, biomes.indexOf(all[i].biome)) : qv4(0, 1, 0, -1));
+        return flight;
     }
 
     // Grow the path by one segment, off the end of the last.
@@ -470,18 +808,29 @@ export default function create(ctx) {
         const last = net.chain[net.chain.length - 1];
         const off = (last.sOffset + last.len) % wrapLength;
         let next;
-        if (last.endHub) {
+        if (last.endKind < 0) {
+            next = makeFlight(last);
+        } else if (last.flight) {
+            next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, 0, pickEnd(r), true);
+            setBiome(next, last.next);
+        } else if (last.endHub) {
             const hub = last.endHub;
             for (let i = 1; i < hub.arms.length; i++) {
                 const d = hub.arms[i];
                 const up = perpTo(last.endUp, d);
-                if (i === hub.taken) next = makeSegment(r, hub.pos, d, up, hub, i, off, pickEnd(r));
-                else hub.stubs.push(makeSegment(r, hub.pos, d, up, hub, i, off, 0));
+                const way = makeSegment(r, hub.pos, d, up, hub, i, off, i === hub.taken ? pickEnd(r) : 0);
+                setBiome(way, pickBiome(net.rb, last.biome));
+                if (i === hub.taken) next = way;
+                else hub.stubs.push(way);
             }
         } else {
             next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
+            setBiome(next, last.biome);
         }
+        // (The ship cuts the corner in a junction, so it's that much sooner
+        // on the next pipe.)
         next.start = last.start + last.len;
+        if (last.endHub) next.start -= 2 * cornerCut - hubCurve(last.endHub).length;
         net.chain.push(next);
     }
 
@@ -492,9 +841,13 @@ export default function create(ctx) {
     function rebuild(D) {
         const epoch = Math.floor(D / 500);
         const r = rng(seed + 1 + epoch * 0.618);
+        net = null;
         const first = makeSegment(r, [0, 0, 0], [0, 0, -1], [0, 1, 0], null, -1, 0, pickEnd(r));
         first.start = epoch * 500;
-        net = { r: r, chain: [first], current: null, up: [0, 1, 0], keys: [] };
+        // Its own random stream, so biomes don't change the pipes.
+        const rb = rng(seed + 3.77 + epoch * 0.618);
+        setBiome(first, pickBiome(rb, null));
+        net = { r: r, rb: rb, rs: rng(seed + 5.19 + epoch * 0.618), sinceSpace: 0, chain: [first], current: null, up: [0, 1, 0], keys: [] };
         grow(D);
     }
 
@@ -521,10 +874,15 @@ export default function create(ctx) {
         const t = [], h = [];
         for (const seg of net.chain) {
             if (seg.start > D + 60) break;
+            if (seg.flight) continue;
             t.push(seg);
             if (seg.endHub) {
+                seg.endHub.at = seg.start + seg.len;
                 h.push(seg.endHub);
-                for (const stub of seg.endHub.stubs) t.push(stub);
+                for (const stub of seg.endHub.stubs) {
+                    stub.start = seg.endHub.at;
+                    t.push(stub);
+                }
             }
         }
         if (t.length > tubeSlots) console.warn("cables: more pipes than slots:", t.length);
@@ -545,6 +903,7 @@ export default function create(ctx) {
 
     function advance() {
         const D = speed * time;
+        shipAt = Math.floor(D / lotLength) * lotLength;
         if (!net || D < net.chain[0].start || D > net.chain[net.chain.length - 1].start + 200)
             rebuild(D);
         else
@@ -556,6 +915,18 @@ export default function create(ctx) {
         if (net.current !== cur) {
             net.current = cur;
             origin = cur.p0;
+        }
+
+        // The planet is there from the start of the pipe leading out of
+        // it (its end's still lost in the fog) until well back inside.
+        let flight = null;
+        for (const f of net.chain) {
+            if (f.flight && D >= f.from && D < f.start + f.len + 8) flight = f;
+        }
+        if (planet !== flight) planet = flight;
+        if (flight) {
+            const left = flight.start + flight.len - D;
+            openReal = qv2(D < flight.start + 3 ? 1 : 0, Math.max(0, Math.min(1, (30 - left) / 8)));
         }
 
         // The camera rides exactly on the centre line (rounded through the
@@ -576,7 +947,7 @@ export default function create(ctx) {
         const right = norm(cross(F, up));
 
         camPos = local(pos);
-        camBasis = { right: right, up: up, forward: F };
+        camBasis = { right, up, forward: F };
         swayCockpit(F, up, right);
     }
 
@@ -588,8 +959,9 @@ export default function create(ctx) {
     // ends at nothing. It's the heading integrated, its length set so it
     // ends exactly on the outgoing arm (the curve is symmetric about the
     // centre, so the sideways parts cancel). It's a little shorter than the
-    // 2 * cornerCut of path it stands for, so the camera eases off by up to
-    // 4% round it. It stays within 0.25 of the pipes' axes.
+    // 2 * cornerCut of pipe it cuts across, so the next pipe starts that
+    // much sooner (extend()) and the ship keeps its pace. It stays within
+    // 0.25 of the pipes' axes.
     function cameraPath(D) {
         const c = junctionCurve(D);
         if (!c) return pathAt(D);
@@ -617,26 +989,30 @@ export default function create(ctx) {
     function junctionCurve(D) {
         for (const seg of net.chain) {
             if (!seg.endHub) continue;
-            const J = seg.start + seg.len;
-            if (Math.abs(D - J) >= cornerCut) continue;
-            const hub = seg.endHub;
-            if (!hub.curve) {
-                const dIn = mul(hub.arms[0], -1), dOut = hub.arms[hub.taken];
-                const theta = Math.acos(Math.max(-1, Math.min(1, dot(dIn, dOut))));
-                // Mean of cos(heading - theta/2) over the curve: the length
-                // that brings it out on the bisector at the right distance.
-                let m = 0;
-                for (let i = 0; i < 64; i++) m += Math.cos(theta * smoother((i + 0.5) / 64) - theta / 2);
-                m /= 64;
-                hub.curve = { dIn: dIn, side: perpTo(dOut, dIn), theta: theta,
-                              start: sub(hub.pos, mul(dIn, cornerCut)),
-                              length: 2 * cornerCut * Math.cos(theta / 2) / m };
-            }
-            const c = hub.curve;
+            const s = D - (seg.start + seg.len - cornerCut);
+            if (s <= 0 || s > 2 * cornerCut) continue;
+            const c = hubCurve(seg.endHub);
+            if (s >= c.length) continue;
             return { dIn: c.dIn, side: c.side, theta: c.theta, start: c.start,
-                     length: c.length, u: (D - J + cornerCut) / (2 * cornerCut) };
+                     length: c.length, u: s / c.length };
         }
         return null;
+    }
+
+    function hubCurve(hub) {
+        if (!hub.curve) {
+            const dIn = mul(hub.arms[0], -1), dOut = hub.arms[hub.taken];
+            const theta = Math.acos(Math.max(-1, Math.min(1, dot(dIn, dOut))));
+            // Mean of cos(heading - theta/2) over the curve: the length
+            // that brings it out on the bisector at the right distance.
+            let m = 0;
+            for (let i = 0; i < 64; i++) m += Math.cos(theta * smoother((i + 0.5) / 64) - theta / 2);
+            m /= 64;
+            hub.curve = { dIn: dIn, side: perpTo(dOut, dIn), theta: theta,
+                          start: sub(hub.pos, mul(dIn, cornerCut)),
+                          length: 2 * cornerCut * Math.cos(theta / 2) / m };
+        }
+        return hub.curve;
     }
 
     // The camera line's direction at distance D: exact through a junction,
@@ -672,6 +1048,8 @@ export default function create(ctx) {
         for (const seg of net.chain) {
             if (seg.bend && !seg.bend.skip)
                 out.push({ turn: seg.bend, at: seg.start + seg.leadA + seg.bezLen / 2 });
+            if (seg.flight)
+                for (const t of seg.turns) out.push({ turn: t.turn, at: seg.start + seg.leadA + t.u * seg.bezLen });
             if (seg.endHub) {
                 const t = seg.endHub.turn;
                 out.push({ turn: t, at: seg.start + seg.len + (t.extraRoll ? t.flairEnd : 0) });
@@ -711,7 +1089,7 @@ export default function create(ctx) {
             for (const t of turns) if (!t.turn.skip && t.at > last.at + 1) { next = t; break; }
             const dir = net.dir;
             const paceStep = (at) => rollPace((last.at + at) / 2 / speed) * (at - last.at) / speed;
-            if (!next || next.at - last.at > 24) {
+            if (!next || (next.at - last.at > 24 && !next.turn.steady)) {
                 const at = Math.min(last.at + 12, horizon);
                 if (at <= last.at + 1) break;
                 keys.push({ at: at, roll: last.roll + dir * paceStep(at), hold: false });
@@ -739,6 +1117,8 @@ export default function create(ctx) {
             const want = paceStep(next.at);
             let k = Math.max(0, Math.round((want - step0) / Math.PI));
             if (next.turn.extraRoll) k += 1;
+            // Steady: it stays as it is (but for its extra half roll).
+            if (next.turn.steady) k = (step0 > Math.PI / 2 ? -1 : 0) + (next.turn.extraRoll ? 1 : 0);
             const step = step0 + k * Math.PI;
             const rate = step / ((next.at - last.at) / speed);
             if (rate > (next.turn.extraRoll ? maxFlairRate : maxRollRate)) {
@@ -802,7 +1182,9 @@ export default function create(ctx) {
     // pitches up, right as it yaws right, tilting with its roll), as if the
     // view lagged the ship a little, and settles back on a spring. Its
     // offsets go to the Image over the view, in screen heights and degrees.
-    let cockpitX = 0, cockpitY = 0, cockpitRot = 0;
+    let cockpitX = 0;
+    let cockpitY = 0;
+    let cockpitRot = 0;
     function swayCockpit(F, up, right) {
         const c = net.cockpit || (net.cockpit = { x: [0, 0, 0], v: [0, 0, 0] });
         const dt = c.time === undefined ? 0 : Math.max(0, Math.min(0.1, time - c.time));
@@ -824,6 +1206,10 @@ export default function create(ctx) {
         cockpitY = c.x[1];
         cockpitRot = c.x[2];
     }
+
+    // The rotation taking the camera's axes (x right, y up, z back) to X, Y, Z.
+
+    // Energy pulses: how far they've moved, wrapped (double precision here).
 
     function roll() {
         seed = Math.random() * 1000;
@@ -860,27 +1246,34 @@ export default function create(ctx) {
         return out;
     }
 
-    const blocks = [...Array(blocksPerPipe).keys()];
+    // Scene.qml's InstanceLists: the blocks along a pipe, those by the ship
+    // drawn finely and those with small pipes on them, the rows of fittings,
+    // a pipe's two ends, and one.
+    const count = (n) => [...Array(n).keys()];
     const grid = upload(gridMesh());
-    const lining = upload(liningMesh(), blocks);
-    const city = upload(cityMesh(), blocks);
-    const station = upload(stationMesh(), [0, 1]);
-    const collar = upload(collarMesh(), [0]);
+    const lining = upload(liningMesh(false), count(blocksPerPipe));
+    const fineLining = upload(liningMesh(true), count(2));
+    const riders = upload(ridersMesh(), count(3));
+    const city = upload(cityMesh(), count(blocksPerPipe));
+    const fittings = upload(fittingsMesh(), count(nearFittings));
+    const station = upload(stationMesh(), count(2));
+    const collar = upload(collarMesh(), count(1));
+    const planetGeometry = upload(planetMesh());
 
-    // The two materials (wall, pipes) and the effect, rebuilt when a file
-    // changes; a bad one keeps the last good one and shows its error.
+    // The three materials (wall, pipes, space) and the effect, rebuilt when a
+    // file changes; a bad one keeps the last good one and shows its error.
     const sources = {};
-    const programs = { wall: null, pipes: null, effect: null, cockpit: null };
+    const programs = { wall: null, pipes: null, space: null, effect: null, cockpit: null };
 
     function material(kind) {
         const v = `${kind}.vert`, f = `${kind}.frag`;
         try {
-            const vs = ctx.compile(gl.VERTEX_SHADER, VERTEX_PRELUDE + sources[v] + VERTEX_MAIN, `cables/${v}`);
+            const vs = ctx.compile(gl.VERTEX_SHADER, vertexPrelude(kind) + sources[v] + VERTEX_MAIN, `cables/${v}`);
             let fs;
             try {
-                fs = ctx.compile(gl.FRAGMENT_SHADER, FRAGMENT_PRELUDE + sources[f], `cables/${f}`);
+                fs = ctx.compile(gl.FRAGMENT_SHADER, fragmentPrelude(kind) + sources[f], `cables/${f}`);
             } catch (e) { gl.deleteShader(vs); throw e; }
-            const names = [...UNIFORMS.map(([n]) => n), "qt_modelMatrix", "qt_mvp", "qt_cameraPosition", "qt_cameraDirection"];
+            const names = [...UNIFORMS[kind].map(([n]) => n), "qt_modelMatrix", "qt_mvp", "qt_cameraPosition", "qt_cameraDirection"];
             const p = ctx.link(vs, fs, names, `cables/${v} + ${f}`);
             gl.deleteShader(vs);
             gl.deleteShader(fs);
@@ -944,7 +1337,7 @@ export default function create(ctx) {
         ctx.watch("effect.frag", (text) => { sources["effect.frag"] = text; effect(); })
             .then((text) => { sources["effect.frag"] = text; }),
         cockpitLoaded,
-    ]).then(() => { material("wall"); material("pipes"); effect(); });
+    ]).then(() => { material("wall"); material("pipes"); material("space"); effect(); });
 
     // The layer: the view drawn with MSAA, resolved into a texture with
     // mipmaps (layer.mipmap, for the glow), the cockpit drawn on top.
@@ -985,8 +1378,8 @@ export default function create(ctx) {
     }
 
     // ------------------------------------------------------------ drawing
-    function setMaterial(p, u) {
-        for (const [n, t] of UNIFORMS) ctx.setUniform(t, p.loc[n], u[n]);
+    function setMaterial(p, kind, u) {
+        for (const [n, t] of UNIFORMS[kind]) ctx.setUniform(t, p.loc[n], u[n]);
     }
 
     function drawMesh(m) {
@@ -995,17 +1388,33 @@ export default function create(ctx) {
         else gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
     }
 
+    // The planet by the ship (Scene.qml's planetBall): where its middle is,
+    // and its radius; all 0 if there's none.
+    function planetBall() {
+        if (!planet) return [0, 0, 0, 0];
+        return [...local(planet.centre), planetRadius];
+    }
+
+    // A biome's light at its openings, linear.
+    function mouthTint(i) {
+        const hex = i < biomes.length ? biomes[i].mouth : "#000000";
+        return [1, 3, 5].map((k) => Math.pow(parseInt(hex.slice(k, k + 2), 16) / 255, 2.2));
+    }
+
     // Shared by every material: Scene.qml's bindings to the View3D.
     function common() {
         return {
             tubeRadius, hubRadius, leadLen: lead,
             flow: (flowSpeed * time) % wrapLength,
-            fogDensity, fogColor, fogStart, fogRange, fogLight, fogWisps, fogNear,
-            fogTime: time, fogOrigin: origin, intro,
+            fogDensity, fogColor, fogStart, fogRange, fogLight, fogWisps, fogNear, fogGlowNear, fogGlowFar,
+            darkNear, darkFar, nearSurfaces, nearLights, brightLights, crush,
+            grimeBump, grimeAmount, cityLight,
+            fogTime: time, planet: planetBall(), fogOrigin: origin, intro,
         };
     }
 
-    function tubeValues(t) {
+    // A pipe's own values; with what's by the ship, for the pipes.
+    function tubeValues(t, near) {
         return {
             isHub: 0, hubSeed: 0, tubeLen: t.len, leadA: t.leadA, leadB: t.leadB, bezLen: t.bezLen,
             b0: t.u.b0, b1: t.u.b1, b2: t.u.b2, b3: t.u.b3, d0: t.u.d0, d1: t.u.d1,
@@ -1014,11 +1423,14 @@ export default function create(ctx) {
             armA3: t.u.armsA[3], armA4: t.u.armsA[4], ownArmA: t.startArm,
             hubB: t.u.hubB, armB0: t.u.armsB[0], armB1: t.u.armsB[1], armB2: t.u.armsB[2],
             armB3: t.u.armsB[3], armB4: t.u.armsB[4], ownArmB: 0,
+            nearFirst: near.nearFirst, fineFirst: near.fineFirst,
+            hasEnergy: t.biome.energy ? 1 : 0, hasCity: t.biome.city ? 1 : 0,
+            opens: t.u.opens, pipeLight: t.biome.pipeLight,
         };
     }
 
     const NO_ARM = [0, 0, 1, 0];
-    function hubValues(h, wall) {
+    function hubValues(h, wall, near) {
         return {
             isHub: 1, hubSeed: wall ? 0 : h.seed, tubeLen: wall ? 1 : Math.PI * hubRadius,
             leadA: 0, leadB: 0, bezLen: 1,
@@ -1028,7 +1440,22 @@ export default function create(ctx) {
             armA3: h.u.arms[3], armA4: h.u.arms[4], ownArmA: -1,
             hubB: [0, 0, 0, 0], armB0: NO_ARM, armB1: NO_ARM, armB2: NO_ARM, armB3: NO_ARM,
             armB4: NO_ARM, ownArmB: -1,
+            nearFirst: near.nearFirst, fineFirst: near.fineFirst,
+            hasEnergy: h.biome.energy ? 1 : 0, hasCity: h.biome.city ? 1 : 0,
+            opens: [0, 0], pipeLight: h.biome.pipeLight,
         };
+    }
+
+    // The sky's and the planet's.
+    function spaceValues(isSky) {
+        const at = planet || { seed: 0, top: [0, 1, 0], east: [1, 0, 0], mouths: Array(12).fill([0, 1, 0, -1]) };
+        const u = {
+            isSky, planetRadius, planetSeed: at.seed, top: at.top, east: perpTo(at.east, at.top),
+            openReal, mouthLight, starLight,
+        };
+        for (let i = 0; i < 12; i++) u[`mouth${i}`] = at.mouths[i];
+        for (let i = 0; i < 4; i++) u[`tint${i}`] = mouthTint(i);
+        return u;
     }
 
     // The cockpit's place (Scene.qml's root bindings), in CSS pixels.
@@ -1042,8 +1469,8 @@ export default function create(ctx) {
     function render() {
         const W = ctx.width(), H = ctx.height(), dpr = ctx.dpr();
         const fw = gl.drawingBufferWidth, fh = gl.drawingBufferHeight;
-        const { wall, pipes } = programs;
-        if (!wall || !pipes || !programs.effect) return;
+        const { wall, pipes, space } = programs;
+        if (!wall || !pipes || !space || !programs.effect) return;
         sizeLayer(fw, fh);
 
         // The view: taller than the screen, centred on the windscreen.
@@ -1052,7 +1479,7 @@ export default function create(ctx) {
         const viewY = cl.windowY - viewH / 2;
         const fov = 2 * Math.atan(Math.tan(viewAngle * Math.PI / 360) * viewH / Math.max(1, H));
         // Upside down, so the layer's top row comes first (as Qt's).
-        const proj = perspective(fov, W / viewH, 0.05, 80);
+        const proj = perspective(fov, W / viewH, 0.05, planet ? 450 : 80);
         for (const i of [1, 5, 9, 13]) proj[i] = -proj[i];
         const vp = multiply(proj, viewMatrix(camPos, camBasis.right, camBasis.up, camBasis.forward));
 
@@ -1068,10 +1495,11 @@ export default function create(ctx) {
         gl.disable(gl.BLEND);
 
         const shared = common();
-        const draw = (p, u, mesh, at) => {
+        const draw = (kind, u, mesh, at) => {
+            const p = programs[kind];
             gl.useProgram(p.prog);
-            setMaterial(p, shared);
-            setMaterial(p, u);
+            setMaterial(p, kind, shared);
+            setMaterial(p, kind, u);
             const model = translation(at);
             gl.uniformMatrix4fv(p.loc.qt_modelMatrix, false, model);
             gl.uniformMatrix4fv(p.loc.qt_mvp, false, multiply(vp, model));
@@ -1080,19 +1508,45 @@ export default function create(ctx) {
             drawMesh(mesh);
         };
 
-        for (const t of tubes.slice(0, tubeSlots)) {
-            const at = local(t.p0), u = tubeValues(t);
-            draw(wall, u, grid, at);
-            draw(pipes, u, lining, at);
-            draw(pipes, u, city, at);
-            draw(pipes, u, station, at);
+        // Out in space: the planet, and the sky round the ship.
+        if (planet) {
+            const ball = planetBall();
+            draw("space", spaceValues(0), planetGeometry, ball.slice(0, 3));
+            draw("space", spaceValues(1), grid, camPos);
         }
+
+        // The pipes (Scene.qml's tube Model and what's in it).
+        for (const t of tubes.slice(0, tubeSlots)) {
+            const blockShift = t.sOffset - Math.floor(t.sOffset / (8 * lotLength)) * 8 * lotLength;
+            const shipIn = shipAt - t.start;
+            const nearFirst = Math.max(0, Math.floor((shipIn - 0.6 + blockShift) / lotLength));
+            const inView = shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1);
+            const near = inView && shipIn > -14;
+            const fineFirst = inView && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
+            if (!(t.endKind !== 0 || shipIn < 8)) continue;
+            const at = local(t.p0), u = tubeValues(t, { nearFirst, fineFirst });
+            draw("wall", u, grid, at);
+            if (inView) draw("pipes", u, lining, at);
+            if (fineFirst >= 0) draw("pipes", u, fineLining, at);
+            if (fineFirst >= 0 && !t.biome.city) draw("pipes", u, riders, at);
+            if (inView && t.biome.city) draw("pipes", u, city, at);
+            if (near && t.biome.city) draw("pipes", u, fittings, at);
+            if (inView && t.biome.energy) draw("pipes", u, station, at);
+        }
+
+        // The junctions.
         for (const h of hubs.slice(0, hubSlots)) {
-            const at = local(h.pos), uw = hubValues(h, true), up = hubValues(h, false);
-            draw(wall, uw, grid, at);
-            draw(pipes, up, lining, at);
-            draw(pipes, up, city, at);
-            draw(pipes, up, collar, at);
+            const near = shipAt > h.at - 15 && shipAt < h.at + 4;
+            const inView = shipAt > h.at - 34 && shipAt < h.at + 4;
+            const where = { nearFirst: 0, fineFirst: inView && shipAt > h.at - 8.5 ? 0 : -100 };
+            const at = local(h.pos), uw = hubValues(h, true, where), up = hubValues(h, false, where);
+            draw("wall", uw, grid, at);
+            if (inView) draw("pipes", up, lining, at);
+            if (where.fineFirst >= 0) draw("pipes", up, fineLining, at);
+            if (where.fineFirst >= 0 && !h.biome.city) draw("pipes", up, riders, at);
+            if (inView && h.biome.city) draw("pipes", up, city, at);
+            if (near && h.biome.city) draw("pipes", up, fittings, at);
+            if (inView) draw("pipes", up, collar, at);
         }
         gl.bindVertexArray(null);
         gl.disable(gl.DEPTH_TEST);
