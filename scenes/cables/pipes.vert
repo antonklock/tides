@@ -926,7 +926,8 @@ void MAIN()
         if (layer < 6.5) vS = 0.0;
         vFlowS = 0.0;
         vOwn = slot;
-        bool gone = !hub || arm.w < 0.5 || dot(pos, pos) < 1e-6;
+        bool gone = !hub || arm.w < 0.5 || dot(pos, pos) < 1e-6
+                 || (layer < 6.5 && hasCity < 0.5);             // its buildings only in a city
         POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
                         : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
         return;
@@ -1320,7 +1321,8 @@ void MAIN()
     vec3 Tc, Rc, Oc;
     vec3 at = surface(clamp(sCentre, 0.0, wallLen), vCentre / wallR, 0.0, Tc, Rc, Oc);
     float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
-    bool gone = s0 > wallLen || s0 + BLOCK < 0.0 || camDist > far;
+    bool gone = s0 > wallLen || s0 + BLOCK < 0.0 || camDist > far
+             || (layer > 2.5 && layer < 3.5 && hasEnergy < 0.5);    // no light cables in this biome
     if (hub) gone = gone || layer > 2.5 || roundScale(sCentre) < 0.5;
     POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
                     : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);

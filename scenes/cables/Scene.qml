@@ -164,6 +164,43 @@ Item {
         property real cityLight: 2.0           // pools of light on the buildings, from their own lights
         property real crush: 0.0022            // how deep the blacks are pressed (linear light; 0: not)
 
+        // ---------------------------------------------------------- biomes
+        // What a pipe is like. Every way on from a junction picks its own at
+        // random (by weight), but with a chance of biomeStay just keeps that
+        // of the pipe it comes from, so the ride holds together. A pipe
+        // carrying straight on through a plain joint keeps its biome, and a
+        // junction's chamber has that of the pipe leading into it.
+        //   energy     the light cables, and the stations they end in
+        //   city       the buildings, with all that's on them
+        //   pipeLight  how much the lining itself is lit, in pools (the
+        //              city has lights of its own)
+        readonly property var biomes: [
+            { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 3.0 },
+            { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 2.5 },
+            { name: "city",   weight: 1, energy: true,  city: true,  pipeLight: 0.0 }
+        ]
+        property real biomeStay: 0.25
+        property string onlyBiome: ""          // a biome's name: every pipe is that (to work on one)
+
+        // The biome after `last` (null: the first).
+        function pickBiome(r, last) {
+            const x = r(), y = r();            // always two, so the stream stays in step
+            const only = biomes.find(b => b.name === onlyBiome);
+            if (only) return only;
+            if (last && x < biomeStay) return last;
+            let at = y * biomes.reduce((sum, b) => sum + b.weight, 0);
+            for (const b of biomes) {
+                at -= b.weight;
+                if (at < 0) return b;
+            }
+            return biomes[biomes.length - 1];
+        }
+
+        function setBiome(seg, biome) {
+            seg.biome = biome;
+            if (seg.endHub) seg.endHub.biome = biome;
+        }
+
         // Straight length of a pipe at a junction. The arms only overlap near
         // the centre (branches at least ~50 degrees apart part within 2.5 radii),
         // and wall.frag tests the arms as straight cylinders this long.
@@ -360,11 +397,14 @@ Item {
                 for (let i = 1; i < hub.arms.length; i++) {
                     const d = hub.arms[i];
                     const up = perpTo(last.endUp, d);
-                    if (i === hub.taken) next = makeSegment(r, hub.pos, d, up, hub, i, off, pickEnd(r));
-                    else hub.stubs.push(makeSegment(r, hub.pos, d, up, hub, i, off, 0));
+                    const way = makeSegment(r, hub.pos, d, up, hub, i, off, i === hub.taken ? pickEnd(r) : 0);
+                    setBiome(way, pickBiome(net.rb, last.biome));
+                    if (i === hub.taken) next = way;
+                    else hub.stubs.push(way);
                 }
             } else {
                 next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
+                setBiome(next, last.biome);
             }
             next.start = last.start + last.len;
             net.chain.push(next);
@@ -379,7 +419,10 @@ Item {
             const r = rng(seed + 1 + epoch * 0.618);
             const first = makeSegment(r, [0, 0, 0], [0, 0, -1], [0, 1, 0], null, -1, 0, pickEnd(r));
             first.start = epoch * 500;
-            net = { r: r, chain: [first], current: null, up: [0, 1, 0], keys: [] };
+            // Its own random stream, so biomes don't change the pipes.
+            const rb = rng(seed + 3.77 + epoch * 0.618);
+            setBiome(first, pickBiome(rb, null));
+            net = { r: r, rb: rb, chain: [first], current: null, up: [0, 1, 0], keys: [] };
             grow(D);
         }
 
@@ -1119,10 +1162,10 @@ Item {
 
         // An empty slot's values.
         readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
-                                         sOffset: 0, start: 0, endKind: 1, startArm: -1, u: tubeUniforms({
+                                         sOffset: 0, start: 0, endKind: 1, biome: biomes[0], startArm: -1, u: tubeUniforms({
             b: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]], d0: [0, 0, 1], d1: [0, 0, 1],
             up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
-        readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, at: 0, u: { arms: armUniforms([]) } })
+        readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, at: 0, biome: biomes[0], u: { arms: armUniforms([]) } })
 
         // ---------------------------------------------------------- the pipes
         Repeater3D {
@@ -1270,6 +1313,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real hasEnergy: tube.t.biome.energy ? 1 : 0
+                        property real hasCity: tube.t.biome.city ? 1 : 0
+                        property real pipeLight: tube.t.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1279,7 +1325,7 @@ Item {
 
                 // Its city, on the same blocks.
                 Model {
-                    visible: tube.inView
+                    visible: tube.inView && tube.t.biome.city
                     geometry: cityBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
@@ -1341,6 +1387,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real hasEnergy: tube.t.biome.energy ? 1 : 0
+                        property real hasCity: tube.t.biome.city ? 1 : 0
+                        property real pipeLight: tube.t.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1350,7 +1399,7 @@ Item {
 
                 // And its fittings, near the ship.
                 Model {
-                    visible: tube.near
+                    visible: tube.near && tube.t.biome.city
                     geometry: fittingsRow
                     instancing: fittingsRows
                     materials: tubeCity
@@ -1358,7 +1407,7 @@ Item {
 
                 // Transfer stations where its light cables end at a junction.
                 Model {
-                    visible: tube.inView
+                    visible: tube.inView && tube.t.biome.energy
                     geometry: stationBlock
                     instancing: stationEnds
                     materials: CustomMaterial {
@@ -1419,6 +1468,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real hasEnergy: tube.t.biome.energy ? 1 : 0
+                        property real hasCity: tube.t.biome.city ? 1 : 0
+                        property real pipeLight: tube.t.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1565,6 +1617,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real hasEnergy: hub.h.biome.energy ? 1 : 0
+                        property real hasCity: hub.h.biome.city ? 1 : 0
+                        property real pipeLight: hub.h.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1574,7 +1629,7 @@ Item {
 
                 // Its city, on the same blocks.
                 Model {
-                    visible: hub.inView
+                    visible: hub.inView && hub.h.biome.city
                     geometry: cityBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
@@ -1635,6 +1690,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real hasEnergy: hub.h.biome.energy ? 1 : 0
+                        property real hasCity: hub.h.biome.city ? 1 : 0
+                        property real pipeLight: hub.h.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1644,7 +1702,7 @@ Item {
 
                 // And its fittings, near the ship.
                 Model {
-                    visible: hub.near
+                    visible: hub.near && hub.h.biome.city
                     geometry: fittingsRow
                     instancing: fittingsRows
                     materials: hubCity
@@ -1713,6 +1771,9 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real hasEnergy: hub.h.biome.energy ? 1 : 0
+                        property real hasCity: hub.h.biome.city ? 1 : 0
+                        property real pipeLight: hub.h.biome.pipeLight
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }

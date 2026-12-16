@@ -553,6 +553,7 @@ void MAIN()
         // of the pipes higher up catch the light.
         float ao = mix(0.12, 1.0, smoothstep(0.0, 0.42, vHeight));
         col = shade(metal, N, V, dist, ao, 0.7);
+        spill = 0.35 * metal * ao * max(dot(N, V), 0.0) * pipeLight;
     }
 
     // Near the ship it's as if the lights were off (darkNear..darkFar).
