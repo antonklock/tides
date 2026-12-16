@@ -126,6 +126,7 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 tides            the command (symlink it into your PATH)
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
+SceneClock.qml   the clock both of these run scenes on
 Saver.qml        the screensaver: fade to black, scene, wake on input
 Greeter.qml      the greetd login screen
 scenes/<name>/

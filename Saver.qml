@@ -86,11 +86,9 @@ Item {
         source: Qt.resolvedUrl("scenes/" + saver.scene + "/Scene.qml")
     }
 
-    NumberAnimation {
+    SceneClock {
         id: sceneTime
         target: view.item
-        property: "time"
-        from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
     }
 
     SequentialAnimation {
@@ -104,6 +102,7 @@ Item {
                 }
                 view.opacity = 1;
                 view.visible = true;
+                if (view.item) view.item.time = 0;
                 sceneTime.restart();
             }
         }

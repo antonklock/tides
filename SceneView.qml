@@ -34,15 +34,14 @@ Loader {
 
     onLoaded: {
         item.revision = Qt.binding(() => view.revision);
+        item.time = startTime;
         if (seed < 0 && playIntro) { reroll(); return; }
         if (seed >= 0) item.seed = seed; else item.roll();
         if (playIntro) introAnim.restart(); else item.intro = 1;
     }
 
-    NumberAnimation {
+    SceneClock {
         target: view.item
-        property: "time"
-        from: view.startTime; to: view.startTime + 100000; duration: 100000000; loops: Animation.Infinite
         running: view.status === Loader.Ready
     }
     NumberAnimation {

@@ -175,7 +175,7 @@ case "$cmd" in
         sudo -u "$user" "$ROOT/tides" build
         rm -rf "$GREETER_DIR"
         mkdir -p "$GREETER_DIR"
-        cp -a "$ROOT/tides" "$ROOT/shell.qml" "$ROOT/SceneView.qml" "$ROOT/Saver.qml" "$ROOT/Greeter.qml" \
+        cp -a "$ROOT/tides" "$ROOT/shell.qml" "$ROOT/SceneView.qml" "$ROOT/SceneClock.qml" "$ROOT/Saver.qml" "$ROOT/Greeter.qml" \
               "$ROOT/scenes" "$GREETER_DIR/"
         cp -L "$home/.config/theme/theme.json" "$GREETER_DIR/theme.json"
         cat > "$GREETER_DIR/greeter.sh" <<SH
@@ -310,7 +310,7 @@ TOML
         # The scene's QML and shaders (a .qsb, or a Quick3D scene's sources).
         cp "$dir"/* "$out/contents/ui/"
         rm -f "$out/contents/ui/scene.frag" "$out/contents/ui/effect.frag"
-        cp "$ROOT/plasma/main.qml" "$out/contents/ui/"
+        cp "$ROOT/plasma/main.qml" "$ROOT/SceneClock.qml" "$out/contents/ui/"
         cat > "$out/metadata.json" <<JSON
 {
     "KPackageStructure": "Plasma/Wallpaper",
