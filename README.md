@@ -102,7 +102,11 @@ in red. The scenes are listed in `web/scenes.json`, with `"script": true`
 for one that has a `web.js`. ribbons isn't on the web yet.
 
 cables is as heavy in a browser as in Qt: it wants a real GPU, and on a
-weak one the page can stop responding. Its `hash11` (in `pipes.frag`) is a
+weak one the page can stop responding. To see where the time goes, add
+`?profile` (each part of the view timed, logged to the console every ten
+frames; `?profile=vertex` draws into a few pixels, leaving roughly the
+vertex shaders' share) and `?skip=wallFittingsRow,liningSmall` to leave meshes out
+(by their names in `web.js`'s `render()`) and see what they add. Its `hash11` (in `pipes.frag`) is a
 sine hash, so some colours (which of the six light cables is bluer or
 greener) differ from GPU to GPU, in Qt as well as on the web.
 

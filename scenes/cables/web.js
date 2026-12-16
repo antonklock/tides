@@ -19,6 +19,15 @@
 
 export const custom = true;     // no scene.frag: render() draws it all
 
+// ?profile: time each part of the view (waiting for the GPU round each
+// draw, so it runs slower than it would) and log a table every so often, also kept in
+// window.cablesProfile. ?profile=vertex draws the view into a few pixels,
+// leaving roughly what the vertex shaders cost.
+const PROFILE = new URLSearchParams(location.search).get("profile");
+// ?skip=wallFittingsRow,liningSmall: leave those meshes out (by their names in render()),
+// to see what they add.
+const SKIP = new Set((new URLSearchParams(location.search).get("skip") || "").split(",").filter(Boolean));
+
 // ------------------------------------------------------------ the tweaks
 // Root's, as in Scene.qml. The View3D's are in create(), with its code.
 const glow = 0.6, grain = 0.12, grainSize = 1.6, grainColour = 0.25;
@@ -35,7 +44,7 @@ const liningLayers = [
 ];
 const liningRings = 8, cityAlong = 8, cityRound = 18, blocksPerPipe = 10;
 const collarBuildings = 28, collarArcs = 12, collarFeeders = 8;
-const cityFittings = 92, nearFittings = 28;
+const cityFittings = 92, wallFittings = 52, nearFittings = 28, nearWallFittings = 14;
 
 const SHADERS = ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag", "space.vert", "space.frag"];
 
@@ -57,7 +66,7 @@ const PIPE = {
 const MATERIALS = {
     wall: [FOG, PIPE],
     pipes: [FOG, PIPE, {
-        float: ["hubSeed", "nearFirst", "fineFirst", "hasEnergy", "hasCity", "pipeLight", "grimeBump",
+        float: ["hubSeed", "nearFirst", "fineFirst", "blockFirst", "hasEnergy", "hasCity", "pipeLight", "grimeBump",
                 "grimeAmount", "cityLight"],
         vec2: ["opens"],
     }],
@@ -188,17 +197,20 @@ function tubeAt(m, z, n, t1, sides, rings) {
 }
 
 // The lining's block (see Scene.qml): tubes of `sides` round by `rings`
-// long, placed by pipes.vert; finer by the ship.
-function liningMesh(fine) {
+// long, placed by pipes.vert; finer by the ship. Only the given layers (0-2
+// the pipes, 3 the light cables).
+function liningMesh(fine, layers) {
     const m = meshBuilder();
     liningLayers.forEach((L, layer) => {
+        if (!layers.includes(layer)) return;
         for (let j = 0; j < L.cellsAlong; j++)
             for (let i = 0; i < L.cellsRound; i++)
                 for (let slot = 0; slot < L.pipes; slot++)
                     tubeAt(m, layer, [layer, slot, fine ? 1 : 0], [j, i], fine ? L.fineSides : L.sides,
                            fine ? L.fineRings : liningRings);
     });
-    for (let c = 0; c < 6; c++) tubeAt(m, 3, [3, 0, fine ? 1 : 0], [0, c], fine ? 14 : 6, fine ? 33 : liningRings);
+    if (layers.includes(3))
+        for (let c = 0; c < 6; c++) tubeAt(m, 3, [3, 0, fine ? 1 : 0], [0, c], fine ? 14 : 6, fine ? 33 : liningRings);
     return m;
 }
 
@@ -270,11 +282,11 @@ function cityMesh() {
     return m;
 }
 
-// The fittings of one row of lots round the wall.
-function fittingsMesh() {
+// Fittings first .. first + count - 1 of one row of lots round the wall.
+function fittingsMesh(first, count) {
     const m = meshBuilder();
     for (let i = 0; i < cityRound; i++)
-        for (let n = 0; n < cityFittings; n++) boxFaces(m, 0, [12, n, 0], [0, i]);
+        for (let n = first; n < first + count; n++) boxFaces(m, 0, [12, n, 0], [0, i]);
     return m;
 }
 
@@ -531,6 +543,7 @@ export default function create(ctx) {
     let origin = [0, 0, 0];
     let shipAt = 0;                // how far along the path the ship is, in whole lots
     const lotLength = wrapLength / 23 / cityAlong;
+    const blockLength = wrapLength / 23;   // the lining's and city's (pipes.vert's BLOCK)
     const tubeSlots = 24;
     const hubSlots = 8;
 
@@ -1250,14 +1263,59 @@ export default function create(ctx) {
     // a pipe's two ends, and one.
     const count = (n) => [...Array(n).keys()];
     const grid = upload(gridMesh());
-    const lining = upload(liningMesh(false), count(blocksPerPipe));
-    const fineLining = upload(liningMesh(true), count(2));
+    const liningBase = upload(liningMesh(false, [0, 3]), count(blocksPerPipe));
+    const liningSmall = upload(liningMesh(false, [1, 2]), count(blocksPerPipe));
+    const fineBase = upload(liningMesh(true, [0, 3]), count(2));
+    const fineSmall = upload(liningMesh(true, [1, 2]), count(2));
     const riders = upload(ridersMesh(), count(3));
-    const city = upload(cityMesh(), count(blocksPerPipe));
-    const fittings = upload(fittingsMesh(), count(nearFittings));
+    const cityGeometry = upload(cityMesh(), count(blocksPerPipe));
+    const wallFittingsRow = upload(fittingsMesh(0, wallFittings), count(nearWallFittings));
+    const roofFittingsRow = upload(fittingsMesh(wallFittings, cityFittings - wallFittings), count(nearFittings));
     const station = upload(stationMesh(), count(2));
     const collar = upload(collarMesh(), count(1));
     const planetGeometry = upload(planetMesh());
+    Object.entries({ grid, liningBase, liningSmall, fineBase, fineSmall, riders, cityGeometry, wallFittingsRow,
+                     roofFittingsRow, station, collar, planetGeometry })
+        .forEach(([name, m]) => { m.name = name; });
+    const profile = { frames: 0, ms: {} };
+    // Waiting for the GPU: reading back a pixel (from a framebuffer of its
+    // own, as the layer's has samples) waits for all that came before.
+    let syncFbo = null;
+    const pixel = new Uint8Array(4);
+    function sync() {
+        if (!syncFbo) {
+            syncFbo = gl.createFramebuffer();
+            const t = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, t);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, syncFbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+        }
+        const was = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, syncFbo);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, was);
+    }
+    const timed = (key, f) => {
+        if (PROFILE === null) return f();
+        sync();
+        const t0 = performance.now();
+        f();
+        sync();
+        profile.ms[key] = (profile.ms[key] || 0) + performance.now() - t0;
+    };
+    function reportProfile() {
+        if (PROFILE === null) return;
+        profile.frames++;
+        if (profile.frames % 10) return;
+        const rows = {};
+        let total = 0;
+        for (const [k, v] of Object.entries(profile.ms)) total += v;
+        for (const [k, v] of Object.entries(profile.ms).sort((x, y) => y[1] - x[1]))
+            rows[k] = { "ms/frame": +(v / profile.frames).toFixed(2), share: `${(100 * v / total).toFixed(1)}%` };
+        window.cablesProfile = { frames: profile.frames, biome: net && net.current.biome ? net.current.biome.name : "space", rows };
+        console.table(rows);
+    }
 
     // The three materials (wall, pipes, space) and the effect, rebuilt when a
     // file changes; a bad one keeps the last good one and shows its error.
@@ -1381,9 +1439,10 @@ export default function create(ctx) {
         for (const [n, t] of UNIFORMS[kind]) ctx.setUniform(t, p.loc[n], u[n]);
     }
 
-    function drawMesh(m) {
+    // n: how many of its instances (instanceCountOverride), if not all.
+    function drawMesh(m, n) {
         gl.bindVertexArray(m.vao);
-        if (m.instances) gl.drawElementsInstanced(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0, m.instances);
+        if (m.instances) gl.drawElementsInstanced(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0, n === undefined ? m.instances : n);
         else gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
     }
 
@@ -1422,7 +1481,7 @@ export default function create(ctx) {
             armA3: t.u.armsA[3], armA4: t.u.armsA[4], ownArmA: t.startArm,
             hubB: t.u.hubB, armB0: t.u.armsB[0], armB1: t.u.armsB[1], armB2: t.u.armsB[2],
             armB3: t.u.armsB[3], armB4: t.u.armsB[4], ownArmB: 0,
-            nearFirst: near.nearFirst, fineFirst: near.fineFirst,
+            nearFirst: near.nearFirst, fineFirst: near.fineFirst, blockFirst: near.blockFirst,
             hasEnergy: t.biome.energy ? 1 : 0, hasCity: t.biome.city ? 1 : 0,
             opens: t.u.opens, pipeLight: t.biome.pipeLight,
         };
@@ -1439,7 +1498,7 @@ export default function create(ctx) {
             armA3: h.u.arms[3], armA4: h.u.arms[4], ownArmA: -1,
             hubB: [0, 0, 0, 0], armB0: NO_ARM, armB1: NO_ARM, armB2: NO_ARM, armB3: NO_ARM,
             armB4: NO_ARM, ownArmB: -1,
-            nearFirst: near.nearFirst, fineFirst: near.fineFirst,
+            nearFirst: near.nearFirst, fineFirst: near.fineFirst, blockFirst: near.blockFirst,
             hasEnergy: h.biome.energy ? 1 : 0, hasCity: h.biome.city ? 1 : 0,
             opens: [0, 0], pipeLight: h.biome.pipeLight,
         };
@@ -1487,14 +1546,17 @@ export default function create(ctx) {
         gl.clearColor(0, 0, 0, 1);
         gl.clearDepth(1);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        gl.viewport(0, Math.round(viewY * dpr), fw, Math.round(viewH * dpr));
+        if (PROFILE === "vertex") gl.viewport(0, 0, 2, 2);
+        else gl.viewport(0, Math.round(viewY * dpr), fw, Math.round(viewH * dpr));
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LESS);
         gl.disable(gl.CULL_FACE);
         gl.disable(gl.BLEND);
 
         const shared = common();
-        const draw = (kind, u, mesh, at) => {
+        // n: how many of the mesh's instances (as instanceCountOverride).
+        const draw = (kind, u, mesh, at, n) => {
+            if (SKIP.has(mesh.name)) return;
             const p = programs[kind];
             gl.useProgram(p.prog);
             setMaterial(p, kind, shared);
@@ -1504,7 +1566,7 @@ export default function create(ctx) {
             gl.uniformMatrix4fv(p.loc.qt_mvp, false, multiply(vp, model));
             gl.uniform3fv(p.loc.qt_cameraPosition, camPos);
             gl.uniform3fv(p.loc.qt_cameraDirection, camBasis.forward);
-            drawMesh(mesh);
+            timed(`${kind} ${mesh.name}`, () => drawMesh(mesh, n));
         };
 
         // Out in space: the planet, and the sky round the ship.
@@ -1522,33 +1584,48 @@ export default function create(ctx) {
             const inView = shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1);
             const near = inView && shipIn > -14;
             const fineFirst = inView && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
+            // Its blocks drawn: those from a little behind the ship to
+            // past what pipes.vert draws.
+            const firstBlock = Math.floor(t.sOffset / blockLength);
+            const blockFirst = Math.max(0, Math.floor((Math.max(0, shipIn - 5) + t.sOffset) / blockLength) - firstBlock);
+            const blockLast = Math.min(blocksPerPipe - 1, Math.floor((Math.min(t.len, shipIn + 37) + t.sOffset) / blockLength) - firstBlock);
+            const blocks = Math.max(0, blockLast - blockFirst + 1);
             if (!(t.endKind !== 0 || shipIn < 8)) continue;
-            const at = local(t.p0), u = tubeValues(t, { nearFirst, fineFirst });
+            const city = t.biome.city;
+            const at = local(t.p0), u = tubeValues(t, { nearFirst, fineFirst, blockFirst });
             draw("wall", u, grid, at);
-            if (inView) draw("pipes", u, lining, at);
-            if (fineFirst >= 0) draw("pipes", u, fineLining, at);
-            if (fineFirst >= 0 && !t.biome.city) draw("pipes", u, riders, at);
-            if (inView && t.biome.city) draw("pipes", u, city, at);
-            if (near && t.biome.city) draw("pipes", u, fittings, at);
+            if (inView && blocks > 0) draw("pipes", u, liningBase, at, blocks);
+            if (inView && blocks > 0 && !city) draw("pipes", u, liningSmall, at, blocks);
+            if (fineFirst >= 0) draw("pipes", u, fineBase, at);
+            if (fineFirst >= 0 && !city) draw("pipes", u, fineSmall, at);
+            if (fineFirst >= 0 && !city) draw("pipes", u, riders, at);
+            if (inView && blocks > 0 && city) draw("pipes", u, cityGeometry, at, blocks);
+            if (near && city) draw("pipes", u, wallFittingsRow, at);
+            if (near && city) draw("pipes", u, roofFittingsRow, at);
             if (inView && t.biome.energy) draw("pipes", u, station, at);
         }
 
-        // The junctions.
+        // The junctions (their chambers are two blocks long).
         for (const h of hubs.slice(0, hubSlots)) {
             const near = shipAt > h.at - 15 && shipAt < h.at + 4;
             const inView = shipAt > h.at - 34 && shipAt < h.at + 4;
-            const where = { nearFirst: 0, fineFirst: inView && shipAt > h.at - 8.5 ? 0 : -100 };
+            const where = { nearFirst: 0, fineFirst: inView && shipAt > h.at - 8.5 ? 0 : -100, blockFirst: 0 };
+            const city = h.biome.city;
             const at = local(h.pos), uw = hubValues(h, true, where), up = hubValues(h, false, where);
             draw("wall", uw, grid, at);
-            if (inView) draw("pipes", up, lining, at);
-            if (where.fineFirst >= 0) draw("pipes", up, fineLining, at);
-            if (where.fineFirst >= 0 && !h.biome.city) draw("pipes", up, riders, at);
-            if (inView && h.biome.city) draw("pipes", up, city, at);
-            if (near && h.biome.city) draw("pipes", up, fittings, at);
+            if (inView) draw("pipes", up, liningBase, at, 2);
+            if (inView && !city) draw("pipes", up, liningSmall, at, 2);
+            if (where.fineFirst >= 0) draw("pipes", up, fineBase, at);
+            if (where.fineFirst >= 0 && !city) draw("pipes", up, fineSmall, at);
+            if (where.fineFirst >= 0 && !city) draw("pipes", up, riders, at);
+            if (inView && city) draw("pipes", up, cityGeometry, at, 2);
+            if (near && city) draw("pipes", up, wallFittingsRow, at);
+            if (near && city) draw("pipes", up, roofFittingsRow, at);
             if (inView) draw("pipes", up, collar, at);
         }
         gl.bindVertexArray(null);
         gl.disable(gl.DEPTH_TEST);
+        reportProfile();
 
         // Resolve the samples into the layer's texture.
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, layer.msaa);

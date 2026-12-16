@@ -36,8 +36,8 @@ SKIP = re.compile(r"\s*(readonly property (vector4d planetBall|real flow)\b|func
 # Properties the web runner owns, or that have no meaning there.
 NOT_MATERIAL = {"shadingMode", "cullMode", "vertexShader", "fragmentShader", "at"}
 # The meshes web.js knows (its builders), by Scene.qml's ids.
-KNOWN_MESHES = {"grid", "liningBlock", "fineLining", "ridersBlock", "collarBlock", "cityBlock",
-                "fittingsRow", "stationBlock", "planetMesh"}
+KNOWN_MESHES = {"grid", "liningBase", "liningSmall", "fineBase", "fineSmall", "ridersBlock", "collarBlock",
+                "cityBlock", "wallFittingsRow", "roofFittingsRow", "stationBlock", "planetMesh"}
 
 
 def colour(c):

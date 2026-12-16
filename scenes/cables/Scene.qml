@@ -250,6 +250,7 @@ Item {
         property var origin: [0, 0, 0]
         property real shipAt: 0                // how far along the path the ship is, in whole lots
         readonly property real lotLength: wrapLength / 23 / cityAlong
+        readonly property real blockLength: wrapLength / 23   // the lining's and city's (pipes.vert's BLOCK)
         readonly property int tubeSlots: 24
         readonly property int hubSlots: 8
 
@@ -1032,8 +1033,12 @@ Item {
         readonly property int cityRound: 18        // and round (a multiple of the 6 cables)
         readonly property int blocksPerPipe: 10    // covers the longest pipe
 
+        // In two parts: the big pipes and the light cables (layers 0 and 3),
+        // and the middle and small pipes (1 and 2), which in a city lie
+        // under its buildings and aren't drawn.
         component LiningMesh: ProceduralMesh {
             property bool fine: false
+            property var layers: [0, 1, 2, 3]
             Component.onCompleted: {
                 const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
                 const tubeAt = (layer, slot, cellAlong, cellRound, sides, rings) => {
@@ -1057,12 +1062,14 @@ Item {
                     }
                 };
                 scene.liningLayers.forEach((L, layer) => {
+                    if (!layers.includes(layer)) return;
                     for (let j = 0; j < L.cellsAlong; j++)
                         for (let i = 0; i < L.cellsRound; i++)
                             for (let slot = 0; slot < L.pipes; slot++)
                                 tubeAt(layer, slot, j, i, fine ? L.fineSides : L.sides, fine ? L.fineRings : scene.liningRings);
                 });
-                for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, fine ? 14 : 6, fine ? 33 : scene.liningRings);
+                if (layers.includes(3))
+                    for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, fine ? 14 : 6, fine ? 33 : scene.liningRings);
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
@@ -1070,8 +1077,10 @@ Item {
                 indexes = idx;
             }
         }
-        LiningMesh { id: liningBlock }
-        LiningMesh { id: fineLining; fine: true }      // smoother, for the blocks by the ship
+        LiningMesh { id: liningBase; layers: [0, 3] }
+        LiningMesh { id: liningSmall; layers: [1, 2] }
+        LiningMesh { id: fineBase; fine: true; layers: [0, 3] }      // smoother, for the blocks by the ship
+        LiningMesh { id: fineSmall; fine: true; layers: [1, 2] }
 
         // Small pipes riding on one block of the lining's bigger ones, as
         // tubes again (NORMAL: kind, which one, which of its cell's pipes
@@ -1252,26 +1261,32 @@ Item {
         // for each, cityFittings boxes (layer 12; VERTEX = corner, face;
         // NORMAL.y which) that pipes.vert makes into what's on its building:
         // bays, plant, pipes, walkways and railings on the walls, boxes and
-        // antennas with their lamps on the roof. Only drawn for the nearFittings rows ahead
-        // of the ship (INSTANCE_DATA.x, counted from nearFirst).
+        // antennas with their lamps on the roof. Only drawn for the rows
+        // ahead of the ship (INSTANCE_DATA.x, counted from nearFirst): those
+        // on the walls (the first wallFittings) for nearWallFittings rows,
+        // as further off they're too small to show; the rest, with the
+        // lamps, for nearFittings.
         readonly property int cityFittings: 92
+        readonly property int wallFittings: 52
         readonly property int nearFittings: 28
+        readonly property int nearWallFittings: 14
 
-        ProceduralMesh {
-            id: fittingsRow
+        component FittingsMesh: ProceduralMesh {
+            property int first: 0
+            property int count: 0
             Component.onCompleted: {
                 const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
                 for (let i = 0; i < scene.cityRound; i++) {
-                    for (let n = 0; n < scene.cityFittings; n++) {
+                    for (let n = first; n < first + count; n++) {
                         for (let face = 0; face < 5; face++) {
-                            const first = pos.length;
+                            const first_ = pos.length;
                             for (let c = 0; c < 4; c++) {
                                 pos.push(Qt.vector3d(c, face, 0));
                                 nrm.push(Qt.vector3d(12, n, 0));
                                 uv.push(Qt.vector2d(0, 0));
                                 uv1.push(Qt.vector2d(0, i));
                             }
-                            idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                            idx.push(first_, first_ + 1, first_ + 2, first_ + 2, first_ + 1, first_ + 3);
                         }
                     }
                 }
@@ -1282,6 +1297,8 @@ Item {
                 indexes = idx;
             }
         }
+        FittingsMesh { id: wallFittingsRow; first: 0; count: scene.wallFittings }
+        FittingsMesh { id: roofFittingsRow; first: scene.wallFittings; count: scene.cityFittings - scene.wallFittings }
 
         InstanceList {
             id: fittingsRows
@@ -1314,6 +1331,25 @@ Item {
                 InstanceListEntry { customData: Qt.vector4d(25, 0, 0, 0) },
                 InstanceListEntry { customData: Qt.vector4d(26, 0, 0, 0) },
                 InstanceListEntry { customData: Qt.vector4d(27, 0, 0, 0) }
+            ]
+        }
+        InstanceList {
+            id: wallFittingsRows
+            instances: [
+                InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(3, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(4, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(5, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(6, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(7, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(8, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(9, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(10, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(11, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(12, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(13, 0, 0, 0) }
             ]
         }
 
@@ -1376,22 +1412,15 @@ Item {
             ]
         }
 
-        // The blocks along a pipe, one instance each (INSTANCE_DATA.x).
+        // A junction chamber's blocks (it's shorter than two).
         InstanceList {
-            id: liningBlocks
+            id: hubBlocks
             instances: [
                 InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(3, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(4, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(5, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(6, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(7, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(8, 0, 0, 0) },
-                InstanceListEntry { customData: Qt.vector4d(9, 0, 0, 0) }
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) }
             ]
         }
+
 
         // An empty slot's values.
         readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
@@ -1600,6 +1629,30 @@ Item {
                 // draws (30 units), nor behind the ship (a pipe not taken
                 // is, once its junction is).
                 readonly property bool inView: shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1)
+                // Its blocks drawn (lining and city): only those on the pipe
+                // from a little behind the ship to past what pipes.vert draws
+                // (with a block to spare each way, for rounding).
+                readonly property int firstBlock: Math.floor(t.sOffset / scene.blockLength)
+                readonly property int blockFirst: Math.max(0, Math.floor((Math.max(0, shipIn - 5) + t.sOffset) / scene.blockLength) - firstBlock)
+                readonly property int blockLast: Math.min(scene.blocksPerPipe - 1,
+                                                          Math.floor((Math.min(t.len, shipIn + 37) + t.sOffset) / scene.blockLength) - firstBlock)
+                readonly property int blockCount: Math.max(0, blockLast - blockFirst + 1)
+                InstanceList {
+                    id: tubeBlocks
+                    instanceCountOverride: tube.blockCount
+                    instances: [
+                    InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(3, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(4, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(5, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(6, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(7, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(8, 0, 0, 0) },
+                    InstanceListEntry { customData: Qt.vector4d(9, 0, 0, 0) }
+                    ]
+                }
                 // (A pipe not taken could reach out of a planet.)
                 visible: used && (t.endKind !== 0 || shipIn < 8)
                 position: { scene.origin; return scene.local(t.p0); }
@@ -1666,11 +1719,12 @@ Item {
                     property real intro: scene.intro
                 }
 
-                // Its lining of small pipes, at the same place.
+                // Its lining of small pipes, at the same place: the big ones
+                // and the light cables, and but for a city the rest.
                 Model {
-                    visible: tube.inView
-                    geometry: liningBlock
-                    instancing: liningBlocks
+                    visible: tube.inView && tube.blockCount > 0
+                    geometry: liningBase
+                    instancing: tubeBlocks
                     materials: CustomMaterial {
                         id: tubeLining
                         shadingMode: CustomMaterial.Unshaded
@@ -1731,6 +1785,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
+                        property real blockFirst: tube.blockFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
@@ -1745,11 +1800,24 @@ Item {
                     }
                 }
 
+                Model {
+                    visible: tube.inView && tube.blockCount > 0 && !tube.t.biome.city
+                    geometry: liningSmall
+                    instancing: tubeBlocks
+                    materials: tubeLining
+                }
+
                 // The same, finer, by the ship; and without a city, small
                 // pipes on its bigger ones.
                 Model {
                     visible: tube.fineFirst >= 0
-                    geometry: fineLining
+                    geometry: fineBase
+                    instancing: fineBlocks
+                    materials: tubeLining
+                }
+                Model {
+                    visible: tube.fineFirst >= 0 && !tube.t.biome.city
+                    geometry: fineSmall
                     instancing: fineBlocks
                     materials: tubeLining
                 }
@@ -1762,9 +1830,9 @@ Item {
 
                 // Its city, on the same blocks.
                 Model {
-                    visible: tube.inView && tube.t.biome.city
+                    visible: tube.inView && tube.blockCount > 0 && tube.t.biome.city
                     geometry: cityBlock
-                    instancing: liningBlocks
+                    instancing: tubeBlocks
                     materials: CustomMaterial {
                         id: tubeCity
                         shadingMode: CustomMaterial.Unshaded
@@ -1825,6 +1893,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
+                        property real blockFirst: tube.blockFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
@@ -1839,10 +1908,16 @@ Item {
                     }
                 }
 
-                // And its fittings, near the ship.
+                // And its fittings, near the ship (those on the walls nearer).
                 Model {
                     visible: tube.near && tube.t.biome.city
-                    geometry: fittingsRow
+                    geometry: wallFittingsRow
+                    instancing: wallFittingsRows
+                    materials: tubeCity
+                }
+                Model {
+                    visible: tube.near && tube.t.biome.city
+                    geometry: roofFittingsRow
                     instancing: fittingsRows
                     materials: tubeCity
                 }
@@ -1911,6 +1986,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
+                        property real blockFirst: tube.blockFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
@@ -2004,11 +2080,11 @@ Item {
                     property real intro: scene.intro
                 }
 
-                // Its lining of small pipes.
+                // Its lining of small pipes (as a pipe's).
                 Model {
                     visible: hub.inView
-                    geometry: liningBlock
-                    instancing: liningBlocks
+                    geometry: liningBase
+                    instancing: hubBlocks
                     materials: CustomMaterial {
                         id: hubLining
                         shadingMode: CustomMaterial.Unshaded
@@ -2068,6 +2144,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst
+                        property real blockFirst: 0
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
@@ -2085,8 +2162,21 @@ Item {
                 // The same, finer, by the ship; and without a city, small
                 // pipes on its bigger ones.
                 Model {
+                    visible: hub.inView && !hub.h.biome.city
+                    geometry: liningSmall
+                    instancing: hubBlocks
+                    materials: hubLining
+                }
+
+                Model {
                     visible: hub.fineFirst >= 0
-                    geometry: fineLining
+                    geometry: fineBase
+                    instancing: fineBlocks
+                    materials: hubLining
+                }
+                Model {
+                    visible: hub.fineFirst >= 0 && !hub.h.biome.city
+                    geometry: fineSmall
                     instancing: fineBlocks
                     materials: hubLining
                 }
@@ -2101,7 +2191,7 @@ Item {
                 Model {
                     visible: hub.inView && hub.h.biome.city
                     geometry: cityBlock
-                    instancing: liningBlocks
+                    instancing: hubBlocks
                     materials: CustomMaterial {
                         id: hubCity
                         shadingMode: CustomMaterial.Unshaded
@@ -2161,6 +2251,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst
+                        property real blockFirst: 0
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
@@ -2175,10 +2266,16 @@ Item {
                     }
                 }
 
-                // And its fittings, near the ship.
+                // And its fittings, near the ship (those on the walls nearer).
                 Model {
                     visible: hub.near && hub.h.biome.city
-                    geometry: fittingsRow
+                    geometry: wallFittingsRow
+                    instancing: wallFittingsRows
+                    materials: hubCity
+                }
+                Model {
+                    visible: hub.near && hub.h.biome.city
+                    geometry: roofFittingsRow
                     instancing: fittingsRows
                     materials: hubCity
                 }
@@ -2247,6 +2344,7 @@ Item {
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst
+                        property real blockFirst: 0
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
