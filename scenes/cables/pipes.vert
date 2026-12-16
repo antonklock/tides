@@ -506,6 +506,12 @@ float ringAt(Piece p, float ring)
     return ring < 0.1 ? ring * 2.0 : (ring > 0.9 ? 1.0 - (1.0 - ring) * 2.0 : 0.2 + (ring - 0.1) * 0.75);
 }
 
+float cableDive(float s)
+{
+    return 0.5 * ((opens.x > 0.0 ? (1.0 - smoothstep(1.4, 3.6, s)) : 0.0)
+                + (opens.y > 0.0 ? smoothstep(tubeLen - 3.6, tubeLen - 1.4, s) : 0.0));
+}
+
 // The same in space, with the frame its ring is set in: T the way it
 // really runs (along, round and up), side and up square to that, so it's
 // round however it bends, climbs or leans. Returns its radius.
@@ -513,6 +519,12 @@ float pieceFrame(Piece p, float s0, float u, out vec3 C, out vec3 T, out vec3 si
 {
     float wallR = wallRadius();
     vec4 c = onPiece(p, u), d = onPiece(p, u + 0.01) - onPiece(p, u - 0.01);
+    if (abs(p.base - 0.344) < 0.001 && opens.x + opens.y > 0.0) {
+        // Where the pipe opens into space the light cables dive into its
+        // lining.
+        c.z -= cableDive(s0 + c.x);
+        d.z -= cableDive(s0 + c.x + 0.5 * d.x) - cableDive(s0 + c.x - 0.5 * d.x);
+    }
     vec3 along, round_, out_;
     s = s0 + c.x;
     h = c.z;
@@ -669,7 +681,8 @@ void MAIN()
         float clear = sqrt(hubRadius * hubRadius - tubeRadius * tubeRadius) + 0.95;
         if (hub ? (sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655))
                 : (sAt < 0.2 || sAt > tubeLen - 0.2
-                   || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear))) return;
+                   || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear)
+                   || sAt < opens.x || sAt > tubeLen - opens.y)) return;
 
         float blockId = hub ? hubSeed + blockAt : firstBlock + blockAt;
         vec2 cell = vec2(mod(blockId * CITY_ALONG + j, 23.0 * CITY_ALONG), UV1.y);
@@ -1197,7 +1210,8 @@ void MAIN()
             away = away || sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655);
         else
             away = away || sAt < 0.2 || sAt > tubeLen - 0.2
-                 || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear);
+                 || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear)
+                 || sAt < opens.x || sAt > tubeLen - opens.y;    // (or where it opens into space)
         if (away) {
             POSITION = vec4(0.0, 0.0, 0.0, 1.0);
             vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);

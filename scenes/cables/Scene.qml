@@ -22,6 +22,10 @@
 // Only the path the camera takes is built on: the pipes it doesn't take run
 // on until they're lost in the dark, then end.
 //
+// Now and then a pipe leads out into space instead: it opens on the outside
+// of a huge black planet, and the ship flies straight out, arches over and
+// dives into another of its openings (see "space" below).
+//
 // The cockpit (cockpit.png, transparent windows) is laid over the view,
 // drifting a little with the ship's turns so the ride has some weight.
 //
@@ -44,7 +48,7 @@ Item {
     property real seed: 0
     property real revision: 0
     // Watched by the preview: saving one reloads the shaders.
-    readonly property var shaderFiles: ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag"]
+    readonly property var shaderFiles: ["wall.vert", "wall.frag", "pipes.vert", "pipes.frag", "space.vert", "space.frag"]
 
     function roll() { scene.roll(); }
 
@@ -166,6 +170,32 @@ Item {
         property real grimeAmount: 0.9         // and how dark (0: clean brown pipes)
         property real crush: 0.0022            // how deep the blacks are pressed (linear light; 0: not)
 
+        // ----------------------------------------------------------- space
+        // Now and then a pipe comes out on a huge black planet, under the
+        // stars. The flight from there to another opening is a piece of
+        // the path like a pipe is, only with nothing round it: straight
+        // out, an arch over (its turn eased in and out), straight in. The
+        // pipes are all inside the planet, and so is the fog, so out here
+        // it's clear and the openings glow. Space.vert and space.frag draw
+        // the sky and the planet.
+        property real spaceChance: 0.14        // a pipe leads out there
+        property int spaceApart: 4             // with at least this many pipes in between
+        property real planetRadius: 260
+        property var flightSpan: [22, 31]      // how far apart the two openings are
+        property real flightLead: 5.0          // straight out (and in) this far
+        property real flightFlair: 0.5         // chance of a half roll over the top
+        property real mouthLight: 1.0          // the light round the openings
+        property real starLight: 1.0
+        // The planet by the ship (its flight), or null.
+        property var planet: null
+        readonly property vector4d planetBall: {
+            origin;
+            if (!planet) return Qt.vector4d(0, 0, 0, 0);
+            const c = local(planet.centre);
+            return Qt.vector4d(c.x, c.y, c.z, planetRadius);
+        }
+        property vector2d openReal: Qt.vector2d(1, 0)   // the way out's and way in's pipes are drawn (0..1)
+
         // ---------------------------------------------------------- biomes
         // What a pipe is like. Every way on from a junction picks its own at
         // random (by weight), but with a chance of biomeStay just keeps that
@@ -176,10 +206,11 @@ Item {
         //   city       the buildings, with all that's on them
         //   pipeLight  how much the lining itself is lit, in pools (the
         //              city has lights of its own)
+        //   mouth      the light where it opens into space
         readonly property var biomes: [
-            { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 4.5 },
-            { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 4.0 },
-            { name: "city",   weight: 1, energy: true,  city: true,  pipeLight: 0.0 }
+            { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 4.5, mouth: "#ff8a3c" },
+            { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 4.0, mouth: "#2fd0e0" },
+            { name: "city",   weight: 1, energy: true,  city: true,  pipeLight: 0.0, mouth: "#ffd09a" }
         ]
         property real biomeStay: 0.25
         property string onlyBiome: ""          // a biome's name: every pipe is that (to work on one)
@@ -272,12 +303,13 @@ Item {
         // it at right angles to the pipe all the way along). startHub/startArm:
         // the junction it leaves from and which of its arms it is, or null.
         // endKind: 0 open end (a pipe not taken), 1 plain joint, 2-4 a junction
-        // with that many ways on.
-        function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind) {
+        // with that many ways on, -1 out into space. fromSpace: it's entered
+        // from there.
+        function makeSegment(r, p0, d0, up, startHub, startArm, sOffset, endKind, fromSpace) {
             const range = (a, b) => a + (b - a) * r();
-            const leadA = startHub ? lead : 0.5;
-            const leadB = endKind >= 2 ? lead : 0.5;
-            const length = endKind === 0 ? range(20, 26) : range(12, 22);
+            const leadA = startHub || fromSpace ? lead : 0.5;
+            const leadB = endKind >= 2 || endKind < 0 ? lead : 0.5;
+            const length = endKind === 0 ? range(20, 26) : endKind < 0 || fromSpace ? range(20, 25) : range(12, 22);
 
             // Turn by 10-50 degrees about a random axis, and keep from climbing
             // or diving too steeply for long.
@@ -305,7 +337,7 @@ Item {
                 len: leadA + bezLen + leadB,
                 p1: add(p0, endLocal), endLocal: endLocal,
                 sOffset: sOffset, startHub: startHub, startArm: startArm,
-                endKind: endKind, endHub: null, start: 0
+                endKind: endKind, fromSpace: !!fromSpace, endHub: null, start: 0
             };
             // The frame's up vector where it ends (wall.vert's, at the end).
             seg.endUp = perpTo(up, d1);
@@ -367,25 +399,128 @@ Item {
                 hubA: seg.startHub ? Qt.vector4d(0, 0, 0, 1) : Qt.vector4d(0, 0, 0, 0),
                 armsA: seg.startHub ? seg.startHub.u.arms : none,
                 hubB: seg.endHub ? vec4(seg.endLocal, 1) : Qt.vector4d(0, 0, 0, 0),
-                armsB: seg.endHub ? seg.endHub.u.arms : none
+                armsB: seg.endHub ? seg.endHub.u.arms : none,
+                // Where it opens into space: nothing of the city this near
+                // its start and end (0: it doesn't).
+                opens: Qt.vector2d(seg.fromSpace ? 3.5 : 0, seg.endKind < 0 ? 3.5 : 0)
             };
         }
 
         // The next end for the path: a plain joint, or a junction with 2-4 ways
         // (2 most often).
         function pickEnd(r) {
+            if (net && ++net.sinceSpace > spaceApart && net.rs() < spaceChance) {
+                net.sinceSpace = 0;
+                return -1;
+            }
             if (r() < continueChance) return 1;
             const x = r();
             return x < 0.45 ? 2 : x < 0.8 ? 3 : 4;
         }
 
+        // Where (0..1) on a segment's Bezier the distance s along it is, so
+        // the ship keeps its pace round a bend.
+        function bendAt(seg, s) {
+            const n = 64;
+            if (!seg.bendLen) {
+                const l = [0];
+                let prev = seg.b[0];
+                for (let i = 1; i <= n; i++) {
+                    const p = bez(seg.b, i / n);
+                    l.push(l[i - 1] + Math.hypot(...sub(p, prev)));
+                    prev = p;
+                }
+                seg.bendLen = l;
+            }
+            const l = seg.bendLen, want = Math.max(0, Math.min(1, s / seg.bezLen)) * l[n];
+            let lo = 0, hi = n;
+            while (hi - lo > 1) {
+                const m = (lo + hi) >> 1;
+                if (l[m] <= want) lo = m; else hi = m;
+            }
+            return (lo + (want - l[lo]) / (l[hi] - l[lo])) / n;
+        }
+
         // Point on segment seg at distance s along it, absolute.
         function segPoint(seg, s) {
             let q;
-            if (s <= seg.leadA) q = mul(seg.d0, s);
+            if (seg.curve && s > seg.leadA && s < seg.len - seg.leadB) {
+                const at = (s - seg.leadA) / seg.bezLen * (seg.curve.length - 1);
+                const i = Math.min(Math.floor(at), seg.curve.length - 2);
+                q = add(mul(seg.curve[i], 1 - at + i), mul(seg.curve[i + 1], at - i));
+            } else if (s <= seg.leadA) q = mul(seg.d0, s);
             else if (s >= seg.len - seg.leadB) q = sub(seg.endLocal, mul(seg.d1, seg.len - s));
-            else q = bez(seg.b, (s - seg.leadA) / seg.bezLen);
+            else q = bez(seg.b, bendAt(seg, s - seg.leadA));
             return add(seg.p0, q);
+        }
+
+        // The flight from the end of pipe `last`, out of its planet and back
+        // into it. The planet's surface is square to both pipes. The heading
+        // turns from straight out to straight in, in one plane, the same way
+        // in as out, so its second half is the mirror image of the first; its
+        // length is what brings the middle of it out over the point halfway
+        // between the two openings.
+        function makeFlight(last) {
+            const r = net.rs;
+            const range = (a, b) => a + (b - a) * r();
+            const out = last.d1, R = planetRadius;
+            const side = rotate(anyPerp(out), out, r() * 2 * Math.PI);
+            const apart = range(flightSpan[0], flightSpan[1]) / R;      // an angle, from the centre
+            const turn = Math.PI + apart;
+            const ease = (t) => t * t * (3 - 2 * t);
+            const n = 600, dirs = [];
+            let x = 0, y = 0;
+            for (let i = 0; i < n; i++) {
+                const a = turn * ease((i + 0.5) / n);
+                dirs.push(add(mul(out, Math.cos(a)), mul(side, Math.sin(a))));
+                if (i < n / 2) { x += Math.sin(a) / n; y += Math.cos(a) / n; }
+            }
+            const tan = Math.tan(apart / 2);
+            const length = (R + flightLead) * tan / (x - y * tan);
+            const curve = [mul(out, flightLead)];
+            for (const d of dirs) curve.push(add(curve[curve.length - 1], mul(d, length / n)));
+            const d1 = add(mul(out, Math.cos(turn)), mul(side, Math.sin(turn)));
+            const centre = sub(last.p1, mul(out, R));
+            const p1 = sub(centre, mul(d1, R));
+
+            // The ship lines up for the arch as it starts and stays so, but
+            // perhaps for a half roll over the top.
+            const turns = [], lineUp = (u, extraRoll, steady) => {
+                const a = turn * ease(u);
+                turns.push({ u: u, turn: { dir: sub(mul(side, Math.cos(a)), mul(out, Math.sin(a))),
+                                           junction: true, extraRoll: extraRoll, steady: steady, reverse: false } });
+            };
+            lineUp(0.2, 0, false);
+            if (r() < flightFlair) {
+                const at = range(0.32, 0.5);
+                lineUp(at, 0, true);
+                lineUp(at + 10 / length, Math.PI, true);
+            }
+            lineUp(0.92, 0, true);
+
+            const flight = {
+                flight: true, from: last.start, p0: last.p1, d0: out, d1: d1, up: last.endUp, curve: curve, turns: turns,
+                leadA: flightLead, leadB: flightLead, bezLen: length, len: length + 2 * flightLead,
+                p1: p1, endLocal: sub(p1, last.p1), endUp: perpTo(last.endUp, d1), sOffset: 0,
+                endKind: 1, endHub: null, start: 0,
+                centre: centre, seed: Math.floor(r() * 500), east: side,
+                top: norm(sub(out, d1)),
+                next: pickBiome(net.rb, last.biome)
+            };
+            // The openings: the way out, the way in, and others round about.
+            const all = [{ dir: out, biome: last.biome }, { dir: mul(d1, -1), biome: flight.next }];
+            const north = cross(flight.top, side);
+            for (let tries = 0; tries < 80 && all.length < 12; tries++) {
+                const far = (6 + 66 * Math.pow(r(), 1.6)) / R, az = range(0, 2 * Math.PI);
+                const dir = norm(add(mul(flight.top, Math.cos(far)),
+                                     mul(add(mul(side, Math.cos(az)), mul(north, Math.sin(az))), Math.sin(far))));
+                const biome = pickBiome(r, null);
+                if (all.every(m => Math.hypot(...sub(m.dir, dir)) * R > 11)) all.push({ dir: dir, biome: biome });
+            }
+            flight.mouths = [];
+            for (let i = 0; i < 12; i++)
+                flight.mouths.push(i < all.length ? vec4(all[i].dir, biomes.indexOf(all[i].biome)) : Qt.vector4d(0, 1, 0, -1));
+            return flight;
         }
 
         // Grow the path by one segment, off the end of the last.
@@ -394,7 +529,12 @@ Item {
             const last = net.chain[net.chain.length - 1];
             const off = (last.sOffset + last.len) % wrapLength;
             let next;
-            if (last.endHub) {
+            if (last.endKind < 0) {
+                next = makeFlight(last);
+            } else if (last.flight) {
+                next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, 0, pickEnd(r), true);
+                setBiome(next, last.next);
+            } else if (last.endHub) {
                 const hub = last.endHub;
                 for (let i = 1; i < hub.arms.length; i++) {
                     const d = hub.arms[i];
@@ -408,7 +548,10 @@ Item {
                 next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
                 setBiome(next, last.biome);
             }
+            // (The ship cuts the corner in a junction, so it's that much sooner
+            // on the next pipe.)
             next.start = last.start + last.len;
+            if (last.endHub) next.start -= 2 * cornerCut - hubCurve(last.endHub).length;
             net.chain.push(next);
         }
 
@@ -419,12 +562,13 @@ Item {
         function rebuild(D) {
             const epoch = Math.floor(D / 500);
             const r = rng(seed + 1 + epoch * 0.618);
+            net = null;
             const first = makeSegment(r, [0, 0, 0], [0, 0, -1], [0, 1, 0], null, -1, 0, pickEnd(r));
             first.start = epoch * 500;
             // Its own random stream, so biomes don't change the pipes.
             const rb = rng(seed + 3.77 + epoch * 0.618);
             setBiome(first, pickBiome(rb, null));
-            net = { r: r, rb: rb, chain: [first], current: null, up: [0, 1, 0], keys: [] };
+            net = { r: r, rb: rb, rs: rng(seed + 5.19 + epoch * 0.618), sinceSpace: 0, chain: [first], current: null, up: [0, 1, 0], keys: [] };
             grow(D);
         }
 
@@ -451,6 +595,7 @@ Item {
             const t = [], h = [];
             for (const seg of net.chain) {
                 if (seg.start > D + 60) break;
+                if (seg.flight) continue;
                 t.push(seg);
                 if (seg.endHub) {
                     seg.endHub.at = seg.start + seg.len;
@@ -493,6 +638,18 @@ Item {
                 origin = cur.p0;
             }
 
+            // The planet is there from the start of the pipe leading out of
+            // it (its end's still lost in the fog) until well back inside.
+            let flight = null;
+            for (const f of net.chain) {
+                if (f.flight && D >= f.from && D < f.start + f.len + 8) flight = f;
+            }
+            if (planet !== flight) planet = flight;
+            if (flight) {
+                const left = flight.start + flight.len - D;
+                openReal = Qt.vector2d(D < flight.start + 3 ? 1 : 0, Math.max(0, Math.min(1, (30 - left) / 8)));
+            }
+
             // The camera rides exactly on the centre line (rounded through the
             // junctions, see cameraPath) and faces the way it moves, so it only
             // ever moves forward: nothing pushes it up, down or sideways. Its
@@ -523,8 +680,9 @@ Item {
         // ends at nothing. It's the heading integrated, its length set so it
         // ends exactly on the outgoing arm (the curve is symmetric about the
         // centre, so the sideways parts cancel). It's a little shorter than the
-        // 2 * cornerCut of path it stands for, so the camera eases off by up to
-        // 4% round it. It stays within 0.25 of the pipes' axes.
+        // 2 * cornerCut of pipe it cuts across, so the next pipe starts that
+        // much sooner (extend()) and the ship keeps its pace. It stays within
+        // 0.25 of the pipes' axes.
         function cameraPath(D) {
             const c = junctionCurve(D);
             if (!c) return pathAt(D);
@@ -552,26 +710,30 @@ Item {
         function junctionCurve(D) {
             for (const seg of net.chain) {
                 if (!seg.endHub) continue;
-                const J = seg.start + seg.len;
-                if (Math.abs(D - J) >= cornerCut) continue;
-                const hub = seg.endHub;
-                if (!hub.curve) {
-                    const dIn = mul(hub.arms[0], -1), dOut = hub.arms[hub.taken];
-                    const theta = Math.acos(Math.max(-1, Math.min(1, dot(dIn, dOut))));
-                    // Mean of cos(heading - theta/2) over the curve: the length
-                    // that brings it out on the bisector at the right distance.
-                    let m = 0;
-                    for (let i = 0; i < 64; i++) m += Math.cos(theta * smoother((i + 0.5) / 64) - theta / 2);
-                    m /= 64;
-                    hub.curve = { dIn: dIn, side: perpTo(dOut, dIn), theta: theta,
-                                  start: sub(hub.pos, mul(dIn, cornerCut)),
-                                  length: 2 * cornerCut * Math.cos(theta / 2) / m };
-                }
-                const c = hub.curve;
+                const s = D - (seg.start + seg.len - cornerCut);
+                if (s <= 0 || s > 2 * cornerCut) continue;
+                const c = hubCurve(seg.endHub);
+                if (s >= c.length) continue;
                 return { dIn: c.dIn, side: c.side, theta: c.theta, start: c.start,
-                         length: c.length, u: (D - J + cornerCut) / (2 * cornerCut) };
+                         length: c.length, u: s / c.length };
             }
             return null;
+        }
+
+        function hubCurve(hub) {
+            if (!hub.curve) {
+                const dIn = mul(hub.arms[0], -1), dOut = hub.arms[hub.taken];
+                const theta = Math.acos(Math.max(-1, Math.min(1, dot(dIn, dOut))));
+                // Mean of cos(heading - theta/2) over the curve: the length
+                // that brings it out on the bisector at the right distance.
+                let m = 0;
+                for (let i = 0; i < 64; i++) m += Math.cos(theta * smoother((i + 0.5) / 64) - theta / 2);
+                m /= 64;
+                hub.curve = { dIn: dIn, side: perpTo(dOut, dIn), theta: theta,
+                              start: sub(hub.pos, mul(dIn, cornerCut)),
+                              length: 2 * cornerCut * Math.cos(theta / 2) / m };
+            }
+            return hub.curve;
         }
 
         // The camera line's direction at distance D: exact through a junction,
@@ -607,6 +769,8 @@ Item {
             for (const seg of net.chain) {
                 if (seg.bend && !seg.bend.skip)
                     out.push({ turn: seg.bend, at: seg.start + seg.leadA + seg.bezLen / 2 });
+                if (seg.flight)
+                    for (const t of seg.turns) out.push({ turn: t.turn, at: seg.start + seg.leadA + t.u * seg.bezLen });
                 if (seg.endHub) {
                     const t = seg.endHub.turn;
                     out.push({ turn: t, at: seg.start + seg.len + (t.extraRoll ? t.flairEnd : 0) });
@@ -646,7 +810,7 @@ Item {
                 for (const t of turns) if (!t.turn.skip && t.at > last.at + 1) { next = t; break; }
                 const dir = net.dir;
                 const paceStep = (at) => rollPace((last.at + at) / 2 / speed) * (at - last.at) / speed;
-                if (!next || next.at - last.at > 24) {
+                if (!next || (next.at - last.at > 24 && !next.turn.steady)) {
                     const at = Math.min(last.at + 12, horizon);
                     if (at <= last.at + 1) break;
                     keys.push({ at: at, roll: last.roll + dir * paceStep(at), hold: false });
@@ -674,6 +838,8 @@ Item {
                 const want = paceStep(next.at);
                 let k = Math.max(0, Math.round((want - step0) / Math.PI));
                 if (next.turn.extraRoll) k += 1;
+                // Steady: it stays as it is (but for its extra half roll).
+                if (next.turn.steady) k = (step0 > Math.PI / 2 ? -1 : 0) + (next.turn.extraRoll ? 1 : 0);
                 const step = step0 + k * Math.PI;
                 const rate = step / ((next.at - last.at) / speed);
                 if (rate > (next.turn.extraRoll ? maxFlairRate : maxRollRate)) {
@@ -812,7 +978,7 @@ Item {
             fieldOfView: 2 * Math.atan(Math.tan(root.viewAngle * Math.PI / 360)
                                        * scene.height / Math.max(1, root.height)) * 180 / Math.PI
             clipNear: 0.05
-            clipFar: 80
+            clipFar: scene.planet ? 450 : 80
         }
 
         // --------------------------------------------------------- the meshes
@@ -1234,6 +1400,185 @@ Item {
             up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
         readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, at: 0, biome: biomes[0], u: { arms: armUniforms([]) } })
 
+        // ----------------------------------------------- the sky and the planet
+        readonly property var noPlanet: ({ seed: 0, top: [0, 1, 0], east: [1, 0, 0],
+                                           mouths: Array(12).fill(Qt.vector4d(0, 1, 0, -1)) })
+        // A biome's light at its openings, linear.
+        function mouthTint(i) {
+            const c = Qt.color(i < biomes.length ? biomes[i].mouth : "black");
+            return Qt.vector3d(Math.pow(c.r, 2.2), Math.pow(c.g, 2.2), Math.pow(c.b, 2.2));
+        }
+
+        // The planet's parts (UV1.x; see space.vert): its ground (0), the
+        // blocks on it (1), and at each opening blocks (2), a rim (3) and
+        // pipes (4).
+        ProceduralMesh {
+            id: planetMesh
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                const put = (x, y, z, nx, ny, nz, u, v, part, more = 0) => {
+                    pos.push(Qt.vector3d(x, y, z));
+                    nrm.push(Qt.vector3d(nx, ny, nz));
+                    uv.push(Qt.vector2d(u, v));
+                    uv1.push(Qt.vector2d(part, more));
+                };
+                const quads = (first, rows, cols) => {      // a grid of (rows + 1) x (cols + 1)
+                    for (let i = 0; i < rows; i++)
+                        for (let j = 0; j < cols; j++) {
+                            const a = first + i * (cols + 1) + j, b = a + cols + 1;
+                            idx.push(a, b, a + 1, a + 1, b, b + 1);
+                        }
+                };
+                for (let i = 0; i <= 64; i++)
+                    for (let j = 0; j <= 128; j++)
+                        put(0, 0, 0, 0, 1, 0, Math.pow(i / 64, 1.3), j / 128, 0);
+                quads(0, 64, 128);
+                const box = (u, v, part) => {
+                    for (const [n, a, b] of [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                             [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [1, 0, 0], [0, 1, 0]],
+                                             [[0, 1, 0], [1, 0, 0], [0, 0, 1]]]) {
+                        const first = pos.length;
+                        for (const s of [-1, 1])
+                            for (const t of [-1, 1]) {
+                                const c = [0, 1, 2].map(k => n[k] + a[k] * s + b[k] * t);
+                                put(c[0], c[1] > 0 ? 1 : 0, c[2], n[0], n[1], n[2], u, v, part);
+                            }
+                        quads(first, 1, 1);
+                    }
+                };
+                for (let i = -20; i < 20; i++)
+                    for (let j = -20; j < 20; j++) box(i, j, 1);
+                for (let m = 0; m < 12; m++) {
+                    for (let n = 0; n < 18; n++) box(m, n, 2);
+                    // Pipes coming in over the ground, over the rim and down
+                    // inside: smoother at the two openings the ship uses.
+                    const sides = m < 2 ? 12 : 5, rings = m < 2 ? 72 : 30, count = m < 2 ? 58 : 34;
+                    for (let n = 0; n < count; n++) {
+                        const first = pos.length;
+                        for (let k = 0; k <= rings; k++)
+                            for (let j = 0; j <= sides; j++)
+                                put(k / rings, 0, j / sides * 2 * Math.PI, 0, 1, 0, m, n, 4, count);
+                        quads(first, rings, sides);
+                    }
+                    // The rim, from inside the pipe out to the ground: each
+                    // facet [radius, height] to the next.
+                    const rim = [[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]];
+                    for (let k = 0; k < rim.length - 1; k++) {
+                        const [r0, h0] = rim[k], [r1, h1] = rim[k + 1], l = Math.hypot(r1 - r0, h1 - h0);
+                        const first = pos.length;
+                        for (const [r, h] of [rim[k], rim[k + 1]])
+                            for (let j = 0; j <= 64; j++)
+                                put(r, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, m, 0, 3);
+                        quads(first, 1, 64);
+                    }
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
+        Model {
+            visible: !!scene.planet
+            position: Qt.vector3d(scene.planetBall.x, scene.planetBall.y, scene.planetBall.z)
+            geometry: planetMesh
+            materials: CustomMaterial {
+                shadingMode: CustomMaterial.Unshaded
+                cullMode: Material.NoCulling
+                vertexShader: Qt.resolvedUrl("space.vert") + "?rev=" + scene.revision
+                fragmentShader: Qt.resolvedUrl("space.frag") + "?rev=" + scene.revision
+
+                readonly property var at: scene.planet || scene.noPlanet
+                property real isSky: 0
+                property real planetRadius: scene.planetRadius
+                property real planetSeed: at.seed
+                property vector3d top: scene.vec3(at.top)
+                property vector3d east: scene.vec3(scene.perpTo(at.east, at.top))
+                property vector4d mouth0: at.mouths[0]
+                property vector4d mouth1: at.mouths[1]
+                property vector4d mouth2: at.mouths[2]
+                property vector4d mouth3: at.mouths[3]
+                property vector4d mouth4: at.mouths[4]
+                property vector4d mouth5: at.mouths[5]
+                property vector4d mouth6: at.mouths[6]
+                property vector4d mouth7: at.mouths[7]
+                property vector4d mouth8: at.mouths[8]
+                property vector4d mouth9: at.mouths[9]
+                property vector4d mouth10: at.mouths[10]
+                property vector4d mouth11: at.mouths[11]
+                property vector2d openReal: scene.openReal
+                property vector3d tint0: scene.mouthTint(0)
+                property vector3d tint1: scene.mouthTint(1)
+                property vector3d tint2: scene.mouthTint(2)
+                property vector3d tint3: scene.mouthTint(3)
+                property real mouthLight: scene.mouthLight
+                property real starLight: scene.starLight
+                property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                property real fogStart: scene.fogStart
+                property real fogRange: scene.fogRange
+                property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                property real fogWisps: scene.fogWisps
+                property real fogNear: scene.fogNear
+                property real fogGlowNear: scene.fogGlowNear
+                property real fogGlowFar: scene.fogGlowFar
+                property real fogTime: scene.time
+                property vector4d planet: scene.planetBall
+                property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
+                property real intro: scene.intro
+            }
+        }
+        Model {
+            visible: !!scene.planet
+            position: cam.position
+            geometry: grid
+            materials: CustomMaterial {
+                shadingMode: CustomMaterial.Unshaded
+                cullMode: Material.NoCulling
+                vertexShader: Qt.resolvedUrl("space.vert") + "?rev=" + scene.revision
+                fragmentShader: Qt.resolvedUrl("space.frag") + "?rev=" + scene.revision
+
+                readonly property var at: scene.planet || scene.noPlanet
+                property real isSky: 1
+                property real planetRadius: scene.planetRadius
+                property real planetSeed: at.seed
+                property vector3d top: scene.vec3(at.top)
+                property vector3d east: scene.vec3(scene.perpTo(at.east, at.top))
+                property vector4d mouth0: at.mouths[0]
+                property vector4d mouth1: at.mouths[1]
+                property vector4d mouth2: at.mouths[2]
+                property vector4d mouth3: at.mouths[3]
+                property vector4d mouth4: at.mouths[4]
+                property vector4d mouth5: at.mouths[5]
+                property vector4d mouth6: at.mouths[6]
+                property vector4d mouth7: at.mouths[7]
+                property vector4d mouth8: at.mouths[8]
+                property vector4d mouth9: at.mouths[9]
+                property vector4d mouth10: at.mouths[10]
+                property vector4d mouth11: at.mouths[11]
+                property vector2d openReal: scene.openReal
+                property vector3d tint0: scene.mouthTint(0)
+                property vector3d tint1: scene.mouthTint(1)
+                property vector3d tint2: scene.mouthTint(2)
+                property vector3d tint3: scene.mouthTint(3)
+                property real mouthLight: scene.mouthLight
+                property real starLight: scene.starLight
+                property vector3d fogColor: Qt.vector3d(scene.fogColor.r, scene.fogColor.g, scene.fogColor.b)
+                property real fogStart: scene.fogStart
+                property real fogRange: scene.fogRange
+                property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
+                property real fogWisps: scene.fogWisps
+                property real fogNear: scene.fogNear
+                property real fogGlowNear: scene.fogGlowNear
+                property real fogGlowFar: scene.fogGlowFar
+                property real fogTime: scene.time
+                property vector4d planet: scene.planetBall
+                property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
+                property real intro: scene.intro
+            }
+        }
+
         // ---------------------------------------------------------- the pipes
         Repeater3D {
             model: scene.tubeSlots
@@ -1255,7 +1600,8 @@ Item {
                 // draws (30 units), nor behind the ship (a pipe not taken
                 // is, once its junction is).
                 readonly property bool inView: shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1)
-                visible: used
+                // (A pipe not taken could reach out of a planet.)
+                visible: used && (t.endKind !== 0 || shipIn < 8)
                 position: { scene.origin; return scene.local(t.p0); }
                 geometry: grid
                 materials: CustomMaterial {
@@ -1315,6 +1661,7 @@ Item {
                     property real brightLights: scene.brightLights
                     property real crush: scene.crush
                     property real fogTime: scene.time
+                    property vector4d planet: scene.planetBall
                     property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
                 }
@@ -1386,11 +1733,13 @@ Item {
                         property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
+                        property vector2d opens: tube.t.u.opens
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
@@ -1478,11 +1827,13 @@ Item {
                         property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
+                        property vector2d opens: tube.t.u.opens
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
@@ -1562,11 +1913,13 @@ Item {
                         property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
+                        property vector2d opens: tube.t.u.opens
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
@@ -1646,6 +1999,7 @@ Item {
                     property real brightLights: scene.brightLights
                     property real crush: scene.crush
                     property real fogTime: scene.time
+                    property vector4d planet: scene.planetBall
                     property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
                 }
@@ -1716,11 +2070,13 @@ Item {
                         property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
+                        property vector2d opens: Qt.vector2d(0, 0)
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
@@ -1807,11 +2163,13 @@ Item {
                         property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
+                        property vector2d opens: Qt.vector2d(0, 0)
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
@@ -1891,11 +2249,13 @@ Item {
                         property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
+                        property vector2d opens: Qt.vector2d(0, 0)
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
+                        property vector4d planet: scene.planetBall
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }

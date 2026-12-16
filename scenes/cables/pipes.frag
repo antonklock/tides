@@ -258,6 +258,17 @@ vec3 grime(inout vec3 N, float tone, float px, out float lit)
 
 vec3 volumetricFog(vec3 col, vec3 dir, float dist)
 {
+    // By a planet there's only fog inside it: from where the ray goes in
+    // (or the ship, if that's inside) to where it comes out.
+    float from = 0.0;
+    if (planet.w > 0.5) {
+        vec3 q = CAMERA_POSITION - planet.xyz;
+        float b = dot(q, dir), disc = b * b - dot(q, q) + planet.w * planet.w;
+        if (disc <= 0.0) return col;
+        from = max(-b - sqrt(disc), 0.0);
+        dist = min(dist, -b + sqrt(disc)) - from;
+        if (dist <= 0.0) return col;
+    }
     float len = min(dist, 34.0);
     float jitter = hash3(floor(vWorld * 97.0));     // breaks up banding between steps
     float ahead = max(dot(dir, normalize(CAMERA_DIRECTION)), 0.0);
@@ -272,7 +283,7 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
         float t = len * u * u;
         float dt = tEnd - tPrev;
         tPrev = tEnd;
-        vec3 p = CAMERA_POSITION + fogOrigin + dir * t;
+        vec3 p = CAMERA_POSITION + fogOrigin + dir * (from + t);
         float wisp = fogNoise(p * 0.45 + drift) * 0.65 + fogNoise(p * 1.3 - drift * 1.7) * 0.35;
         float density = (1.0 + fogWisps * (2.0 * wisp - 1.0))
                       * (fogNear + 2.0 * max(t - fogStart, 0.0) / (fogRange * fogRange));
