@@ -25,12 +25,18 @@ const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
 // times its shade), and catches the light in a pale blue sheen (SHEEN).
 const vec3 BODY  = vec3(0.16, 0.36, 1.0) * 0.6;
 const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
+// The pipes (the lining and the collars) are brown instead: each between
+// umber and rust, under dark grime (see grime), with a duller sheen.
+const vec3 UMBER = vec3(0.40, 0.205, 0.095);
+const vec3 RUST  = vec3(0.60, 0.235, 0.070);
+const vec3 SOOT  = vec3(0.085, 0.055, 0.040);
+const vec3 PIPE_SHEEN = vec3(0.62, 0.58, 0.52);
 
 // The light: far ahead down the pipe, shining back at the ship, so what
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
 // brighter where they face the light. A little fill keeps the rest from
 // going quite black: mostly it's black and highlights. base: the surface's colour; ao: how shut in it is.
-vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
+vec3 shadeIn(vec3 base, vec3 sheen, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
     vec3 L = normalize(CAMERA_DIRECTION);
     float nl = dot(N, L);
@@ -38,7 +44,11 @@ vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
     float fres = pow(1.0 - max(dot(N, V), 0.0), 6.0);
     float near = 1.0 / (1.0 + 0.05 * dist * dist);
     return base * (0.001 + 0.25 * key * near) * ao
-         + SHEEN * fres * 0.7 * key * rimK * (0.25 + 0.75 * near) * ao;
+         + sheen * fres * 0.7 * key * rimK * (0.25 + 0.75 * near) * ao;
+}
+vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
+{
+    return shadeIn(base, SHEEN, N, V, dist, ao, rimK);
 }
 const float PULSE_SPACING = 8.0;                 // divides Scene.qml's wrapLength
 
@@ -202,6 +212,48 @@ float fogNoise(vec3 p)
     float n011 = hash3(i + vec3(0, 1, 1)), n111 = hash3(i + vec3(1, 1, 1));
     return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
                mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+}
+
+// The same noise, with its slope: xyz the gradient, w the value.
+vec4 noiseSlope(vec3 p)
+{
+    vec3 i = floor(p), f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+    float a = hash3(i), b = hash3(i + vec3(1, 0, 0));
+    float c = hash3(i + vec3(0, 1, 0)), d = hash3(i + vec3(1, 1, 0));
+    float e = hash3(i + vec3(0, 0, 1)), g = hash3(i + vec3(1, 0, 1));
+    float h = hash3(i + vec3(0, 1, 1)), k = hash3(i + vec3(1, 1, 1));
+    vec4 x = mix(vec4(a, c, e, h), vec4(b, d, g, k), u.x);     // at y,z = 00, 10, 01, 11
+    vec2 y = mix(x.xz, x.yw, u.y);
+    vec4 dx = vec4(b - a, d - c, g - e, k - h);
+    vec2 dxy = mix(dx.xz, dx.yw, u.y);
+    return vec4(du.x * mix(dxy.x, dxy.y, u.z),
+                du.y * mix(x.y - x.x, x.w - x.z, u.z),
+                du.z * (y.y - y.x),
+                mix(y.x, y.y, u.z));
+}
+
+// A pipe's grime: tilts N by a pitted, caked surface (noise fixed in the
+// world, so it has no seams from piece to piece) and gives the pipe's
+// colour there. Each size of noise fades out as it closes to a pixel.
+// lit: how much lighter or darker the relief is than the smooth pipe.
+vec3 grime(inout vec3 N, float tone, float px, out float lit)
+{
+    vec3 p = vWorld + fogOrigin;
+    vec4 big = noiseSlope(p * 7.0), mid = vec4(0.0, 0.0, 0.0, 0.5), fine = mid;
+    float midK = 1.0 - smoothstep(0.008, 0.02, px), fineK = 1.0 - smoothstep(0.002, 0.006, px);
+    if (pipeLight <= 0.0) midK = fineK = 0.0;      // among a city the pipes are too dark to show it
+    if (midK > 0.0) mid = mix(mid, noiseSlope(p * 31.0 + 5.3), midK);
+    if (fineK > 0.0) fine = mix(fine, noiseSlope(p * 110.0 + 9.1), fineK);
+    float caked = smoothstep(0.42, 0.68, 0.55 * big.w + 0.3 * mid.w + 0.15 * fine.w);
+    // Slopes, gentler where it's clean.
+    vec3 g = (0.10 * big.xyz + 0.30 * mid.xyz + 0.28 * fine.xyz) * grimeBump * mix(0.6, 1.0, caked);
+    g -= N * dot(N, g);
+    vec3 smooth_ = N;
+    N = normalize(N - g);
+    lit = clamp(1.0 + 1.3 * dot(N - smooth_, normalize(CAMERA_DIRECTION)), 0.3, 1.8);
+    vec3 paint = mix(UMBER, RUST, clamp(0.75 * fract(tone * 7.3) + 0.9 * (mid.w - 0.5), 0.0, 1.0));
+    return mix(paint, SOOT, grimeAmount * caked) * (0.8 + 0.4 * fine.w);
 }
 
 vec3 volumetricFog(vec3 col, vec3 dir, float dist)
@@ -417,9 +469,12 @@ void MAIN()
     } else if (vLayer > 4.5) {
         // A collar: heavy dark metal, its clamps a shade lighter, with a
         // few small lights along its band.
-        vec3 metal = mix(0.003, 0.014, vTone) * BODY;
+        // (The buildings on it, layer 6, are the city's blue.)
         N = pipesBump(N, vFace.xy, 0.012, 11.0 + vOwn, PIPES_FADE(0.012));
-        col = shade(metal, N, V, dist, 1.0, 0.5);
+        bool building = vLayer > 5.5 && vLayer < 6.5;
+        float lit = 1.0;
+        vec3 metal = mix(0.003, 0.014, vTone) * (building ? BODY : grime(N, vTone, px, lit));
+        col = shadeIn(metal, building ? SHEEN : PIPE_SHEEN, N, V, dist, 1.0, 0.5);
         float n = floor(vFace.x / 0.03);
         float lamp = step(abs(fract(vFace.x / 0.03) - 0.5), 0.1)
                    * step(abs(vFace.y - 0.015), 0.003) * step(hash3(vec3(n, vOwn, 3.0)), 0.25)
@@ -541,7 +596,6 @@ void MAIN()
                     + tint1 * w1 * b * step(fract(r1 * 91.7), 0.07)) * there * 1.5;
         }
     } else {
-        vec3 metal = mix(0.004, 0.020, vTone) * BODY;
         // Bands round it now and then, flanges on the big ones.
         float relief = 0.004 * bands(vS + vTone * 3.0, 0.21, 0.006, 0.004)
                      + (vLayer < 0.5 ? 0.008 * bands(vS + vTone * 5.0, 0.9, 0.012, 0.006) : 0.0);
@@ -549,11 +603,13 @@ void MAIN()
         float L = clamp(vPanel.z * 0.11, 0.004, 0.012);
         N = bump(N, vWorld, relief * detail);
         N = pipesBump(N, vPanel.xy, L, 31.0 + vLayer + vTone * 13.0, PIPES_FADE(L));
+        float lit;
+        vec3 metal = mix(0.004, 0.020, vTone) * grime(N, vTone, px, lit);
         // Low down, among the other pipes, is shut in and dark; the tops
         // of the pipes higher up catch the light.
         float ao = mix(0.12, 1.0, smoothstep(0.0, 0.42, vHeight));
-        col = shade(metal, N, V, dist, ao, 0.7);
-        spill = 0.35 * metal * ao * max(dot(N, V), 0.0) * pipeLight;
+        col = shadeIn(metal, PIPE_SHEEN, N, V, dist, ao, 0.7);
+        spill = 0.35 * metal * ao * max(dot(N, V), 0.0) * lit * pipeLight;
     }
 
     // Near the ship it's as if the lights were off (darkNear..darkFar).

@@ -1,12 +1,14 @@
 // cables: the lining of small pipes on a pipe's wall, as real tubes.
 //
 // The mesh (Scene.qml's liningBlock) is one block of the wall's length
-// BLOCK: for every cell of three layers of cells, two tubes (8 rings long,
-// `sides` round), plus six light cables along it, all with no shape: each
+// BLOCK: for every cell of three layers of cells, two tubes (so many rings
+// long, `sides` round), plus six light cables along it, all with no shape: each
 // vertex only knows its layer and which of its cell's pipes (NORMAL), its
 // cell (UV1: along within the block, round) and where on its tube it is
 // (UV0: ring 0..1, round 0..1). Each pipe draws the block blocksPerPipe
-// times along itself (INSTANCE_DATA.x: which).
+// times along itself (INSTANCE_DATA.x: which). By the ship a finer mesh of
+// the same takes its place, and without a city small pipes ride on the
+// bigger ones (Scene.qml's ridersBlock).
 //
 // The pattern: each layer is a grid of cells on the wall, along the path
 // and round it, a whole number round and a whole number in WRAP along (so
@@ -65,7 +67,7 @@ VARYING vec2 vKind;     // the city: what kind of thing (K_), and which part (bo
 
 const float WRAP = 96.0;           // Scene.qml's wrapLength
 const float BLOCK = WRAP / 23.0;   // the block's length
-const float BEND = 0.2;            // elbows' bend radius, in cells
+const float BEND = 0.3;            // elbows' bend radius, in cells
 
 float hash3(vec3 p)
 {
@@ -400,23 +402,165 @@ vec2 teslaProfile(float k)
     return vec2(0.455, 0.0);
 }
 
-// The elbow from a cell's west side to its north side, in cell units from
-// the cell's middle: the point for ring k of 8, its direction, and how far
-// along it is (0..1, for the reducer).
-void elbow(float k, out vec2 p, out vec2 dir, out float u)
+// ---- The lining's pipes.
+
+// One pipe of the lining (or a light cable), as it runs through its cell.
+struct Piece {
+    float shape;      // 0 straight along, 1 straight round, 2 an elbow
+    vec2 mirror;      // which way an elbow is turned
+    vec2 cell;        // the cell's size
+    vec2 middle;      // and its middle: along from the block's start, round
+    float rA, rB;     // thickness at either end
+    float base;       // how high it lies
+    float hump;       // how high it humps over another
+    float tone;
+};
+
+// Pipe `slot` in cell `at` (along in the block, round) of a layer.
+Piece pieceOf(float layer, float slot, vec2 at, float blockIndex, float circ)
 {
-    if (k < 0.5) {
-        p = vec2(-0.5, 0.0); dir = vec2(1.0, 0.0); u = 0.0;
-    } else if (k < 5.5) {
-        float th = (k - 1.0) * 0.3926991;           // 0 .. pi/2 over rings 1..5
-        p = vec2(-BEND + BEND * sin(th), BEND - BEND * cos(th));
-        dir = vec2(cos(th), sin(th));
-        u = 0.3 + 0.4 * (k - 1.0) / 4.0;
-    } else if (k < 6.5) {
-        p = vec2(0.0, (BEND + 0.5) * 0.5); dir = vec2(0.0, 1.0); u = 0.85;
-    } else {
-        p = vec2(0.0, 0.5); dir = vec2(0.0, 1.0); u = 1.0;
+    Piece p;
+    p.mirror = vec2(1.0);
+    p.hump = 0.0;
+    if (layer > 2.5) {
+        // A light cable, straight along over everything.
+        p.shape = 0.0;
+        p.cell = vec2(BLOCK, circ / 6.0);
+        p.middle = vec2(0.5 * BLOCK, (at.y + 0.5) * circ / 6.0);
+        p.rA = p.rB = 0.016;
+        p.base = 0.344;
+        p.tone = (at.y + 0.5) / 6.0;      // pipes.frag reads which cable from this
+        return p;
     }
+    float around = layer < 0.5 ? 6.0 : (layer < 1.5 ? 12.0 : 24.0);
+    float perBlock = layer < 0.5 ? 4.0 : (layer < 1.5 ? 8.0 : 16.0);
+    float rMin = layer < 0.5 ? 0.10 : (layer < 1.5 ? 0.045 : 0.02);
+    float rMax = layer < 0.5 ? 0.18 : (layer < 1.5 ? 0.09 : 0.042);
+    p.base = layer < 0.5 ? 0.0 : (layer < 1.5 ? 0.13 : 0.22);
+    float id = layer + 1.0;
+    p.cell = vec2(BLOCK / perBlock, circ / around);
+    p.middle = (at + 0.5) * p.cell;
+
+    float count = 23.0 * perBlock;
+    float j = mod(blockIndex * perBlock + at.x, count);
+    float i = at.y;
+    float j1 = mod(j + 1.0, count);
+    float i1 = mod(i + 1.0, around);
+    p.tone = hash3(vec3(j, i, id + 0.8 + slot * 0.13));
+    if (layer < 0.5) {
+        // A big pipe: straight along its row, one thickness all the way.
+        p.shape = 0.0;
+        p.rA = p.rB = mix(rMin, rMax, hash3(vec3(i, 0.0, id + 0.1)));
+        return p;
+    }
+
+    // Thickness through each side (shared with the next cell).
+    float rW = mix(rMin, rMax, hash3(vec3(j, i, id + 0.1)));
+    float rE = mix(rMin, rMax, hash3(vec3(j1, i, id + 0.1)));
+    float rS = mix(rMin, rMax, hash3(vec3(j, i, id + 0.6)));
+    float rN = mix(rMin, rMax, hash3(vec3(j, i1, id + 0.6)));
+    float kind = hash3(vec3(j, i, id + 0.35));
+    if (kind < 0.3) {
+        // A crossing: straight across, one humping over the other.
+        bool weOver = hash3(vec3(j, i, id + 0.95)) < 0.5;
+        p.shape = slot;
+        if (slot < 0.5) { p.rA = rW; p.rB = rE; if (weOver) p.hump = 1.05 * (rS + rN); }
+        else            { p.rA = rS; p.rB = rN; if (!weOver) p.hump = 1.05 * (rW + rE); }
+    } else {
+        // Two elbows: west-north and east-south, or west-south and
+        // east-north. Each is the west-north one mirrored.
+        p.shape = 2.0;
+        if (kind < 0.65) {
+            if (slot < 0.5) { p.mirror = vec2(1.0, 1.0); p.rA = rW; p.rB = rN; }
+            else            { p.mirror = vec2(-1.0, -1.0); p.rA = rE; p.rB = rS; }
+        } else {
+            if (slot < 0.5) { p.mirror = vec2(1.0, -1.0); p.rA = rW; p.rB = rS; }
+            else            { p.mirror = vec2(-1.0, 1.0); p.rA = rE; p.rB = rN; }
+        }
+    }
+    return p;
+}
+
+// Its centre line at u (0..1, and straight on past either end): along from
+// the block's start, round, off the wall; and its radius there.
+vec4 onPiece(Piece p, float u)
+{
+    vec2 q;
+    if (p.shape < 0.5) q = vec2(u - 0.5, 0.0);
+    else if (p.shape < 1.5) q = vec2(0.0, u - 0.5);
+    else if (u < 0.2) q = vec2(mix(-0.5, -BEND, u / 0.2), 0.0);
+    else if (u < 0.8) {
+        float th = (u - 0.2) / 0.6 * 1.5707963;
+        q = vec2(-BEND + BEND * sin(th), BEND - BEND * cos(th));
+    } else q = vec2(0.0, mix(BEND, 0.5, (u - 0.8) / 0.2));
+    float r = mix(p.rA, p.rB, smoothstep(0.4, 0.6, u));
+    float h = p.base + r + p.hump * smoothstep(0.02, 0.4, u) * smoothstep(0.98, 0.6, u);
+    return vec4(p.middle + q * p.mirror * p.cell, h, r);
+}
+
+// Where along it a ring goes: an elbow's are mostly in its bend, as its
+// straight ends need none.
+float ringAt(Piece p, float ring)
+{
+    if (p.shape < 1.5) return ring;
+    return ring < 0.1 ? ring * 2.0 : (ring > 0.9 ? 1.0 - (1.0 - ring) * 2.0 : 0.2 + (ring - 0.1) * 0.75);
+}
+
+// The same in space, with the frame its ring is set in: T the way it
+// really runs (along, round and up), side and up square to that, so it's
+// round however it bends, climbs or leans. Returns its radius.
+float pieceFrame(Piece p, float s0, float u, out vec3 C, out vec3 T, out vec3 side, out vec3 up, out float s, out float h)
+{
+    float wallR = wallRadius();
+    vec4 c = onPiece(p, u), d = onPiece(p, u + 0.01) - onPiece(p, u - 0.01);
+    vec3 along, round_, out_;
+    s = s0 + c.x;
+    h = c.z;
+    C = surface(s, c.y / wallR, h, along, round_, out_);
+    float shrink = (wallR - h) / wallR;      // the higher off the wall, the shorter the way round
+    T = normalize(d.x * (isHub > 0.5 ? shrink : 1.0) * along + d.y * shrink * roundScale(s) * round_ - d.z * out_);
+    side = normalize(cross(T, out_));
+    up = cross(T, side);
+    if (dot(up, out_) > 0.0) up = -up;
+    return c.w;
+}
+
+// ---- The small pipes riding on the lining's bigger ones.
+
+// A bundle's place round its big pipe where it enters cell j, and whether
+// it's there at all in cell j.
+float bundleAngle(float j, float key, float bundle)
+{
+    return 0.62 + 0.95 * bundle + 0.6 * (hash3(vec3(j, key, 301.0)) - 0.5);
+}
+bool bundleIn(float j, float key) { return hash3(vec3(j, key, 302.0)) < 0.74; }
+
+// A rider's centre at u along its carrier, and the way out from the carrier.
+// Kind 13: in a bundle (three bundles of three) along a big pipe, going on
+// from cell to cell, with jogs; 15: two bundles of three along a middle
+// pipe, diving into it at both ends.
+vec3 riderAt(float kind, float n, Piece p, float s0, float u, float j, float i, float rho, out vec3 outw, out float s, out float h)
+{
+    vec3 C, T, side, up;
+    float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
+    float ang, deep;
+    if (kind < 14.0) {
+        float bundle = floor(n / 3.0), member = mod(n, 3.0) - 1.0, key = i * 7.0 + bundle;
+        const float COUNT = 92.0;            // big pipes' cells in WRAP
+        float at = mix(0.3, 0.7, hash3(vec3(j, key, 304.0)));
+        ang = mix(bundleAngle(j, key, bundle), bundleAngle(mod(j + 1.0, COUNT), key, bundle), smoothstep(at - 0.12, at + 0.12, u))
+            + member * 2.2 * rho / r;
+        deep = (bundleIn(mod(j + COUNT - 1.0, COUNT), key) ? 0.0 : 1.0 - smoothstep(0.0, 0.07, u))
+             + (bundleIn(mod(j + 1.0, COUNT), key) ? 0.0 : smoothstep(0.93, 1.0, u));
+    } else {
+        float bundle = floor(n / 3.0);
+        float a0 = hash3(vec3(j, i, 311.0 + p.tone + bundle)), a1 = hash3(vec3(j, i, 314.0 + p.tone + bundle));
+        ang = 0.45 + 1.35 * bundle + 0.85 * mix(a0, a1, smoothstep(0.3, 0.7, u)) + (mod(n, 3.0) - 1.0) * 2.3 * rho / r;
+        deep = 1.0 - smoothstep(0.03, 0.12, u) + smoothstep(0.88, 0.97, u);
+    }
+    outw = cos(ang) * side + sin(ang) * up;
+    h += r * sin(ang);
+    return C + (r + rho * (0.85 - 2.2 * deep)) * outw;
 }
 
 void MAIN()
@@ -425,7 +569,6 @@ void MAIN()
     float slot = NORMAL.y;
     float ring = UV0.x;
     float phi = UV0.y * 6.2831853;
-    float k = floor(ring * 7.0 + 0.5);
     float wallR = wallRadius();
     float circ = 6.2831853 * wallR;
     bool hub = isHub > 0.5;
@@ -434,9 +577,72 @@ void MAIN()
     // Where this block starts on the pipe, on the path's grid; in a
     // chamber from its pole, with its own pattern (hubSeed).
     float b = INSTANCE_DATA.x;
+    // The fine lining (NORMAL.z 1) is only drawn for two blocks by the
+    // ship, from fineFirst on, and what rides on it for three.
+    bool fine = layer > 12.5 || (layer < 3.5 && NORMAL.z > 0.5);
+    if (fine) b += fineFirst;
     float firstBlock = floor(sOffset / BLOCK);
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
+
+    if (layer > 12.5) {
+        // Small pipes on the lining's bigger ones: along a big pipe (13),
+        // hoops clamped round it (14), along a middle one (15).
+        bool onMid = layer > 14.5;
+        Piece p = pieceOf(onMid ? 1.0 : 0.0, onMid ? NORMAL.z : 0.0, UV1, blockIndex, circ);
+        float perBlock = onMid ? 8.0 : 4.0;
+        float j = mod(blockIndex * perBlock + UV1.x, 23.0 * perBlock), i = UV1.y;
+        float sMid = s0 + p.middle.x;
+
+        vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+        vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = 2.0; vHeight = 0.0;
+        vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+        POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+
+        bool there = layer < 13.5 ? bundleIn(j, i * 7.0 + floor(slot / 3.0))
+                   : layer < 14.5 ? hash3(vec3(j, i, 320.0 + slot)) < 0.7
+                   : hash3(vec3(j, i, 330.0 + p.tone + floor(slot / 3.0))) < 0.75;
+        if (!there || sMid < -1.0 || sMid > wallLen + 1.0 || (hub && roundScale(sMid) < 0.5)) return;
+        vec3 Tc, Rc, Oc;
+        vec3 at = surface(clamp(sMid, 0.0, wallLen), p.middle.y / wallR, 0.0, Tc, Rc, Oc);
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
+        if (camDist > 7.0) return;
+        float grow = 1.0 - smoothstep(5.0, 7.0, camDist);   // they sink in as they get far off
+
+        vec3 C, outw, way;
+        float s, h, rho;
+        if (layer > 13.5 && layer < 14.5) {
+            float u = (slot + mix(0.2, 0.8, hash3(vec3(j, i, 323.0 + slot)))) / 3.0;
+            vec3 T, side, up;
+            float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
+            float ang = ring * 6.2831853;
+            rho = 0.007 * grow;
+            outw = cos(ang) * side + sin(ang) * up;
+            way = -sin(ang) * side + cos(ang) * up;
+            C += (r + 0.014 * grow) * outw;
+            h += r * sin(ang);
+        } else {
+            rho = grow * (onMid ? mix(0.0045, 0.0085, hash3(vec3(j, i, 340.0 + p.tone + floor(slot / 3.0))))
+                                : mix(0.006, 0.0135, hash3(vec3(i, floor(slot / 3.0), 341.0))));
+            float u = ringAt(p, ring);
+            vec3 o2;
+            float s2, h2;
+            C = riderAt(layer, slot, p, s0, u, j, i, rho, outw, s, h);
+            way = normalize(riderAt(layer, slot, p, s0, u + 0.01, j, i, rho, o2, s2, h2) - C);
+        }
+        vec3 side2 = normalize(cross(way, outw)), up2 = cross(side2, way);
+        vec3 n = cos(phi) * side2 + sin(phi) * up2;
+        vec3 pos = C + rho * n;
+        vLocal = pos;
+        vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
+        vNormal = n;
+        vS = s;
+        vTone = mix(0.5, 1.0, hash3(vec3(j, i, 350.0 + layer + floor(slot / 3.0))));
+        vHeight = h;
+        vPanel = vec4(ring * p.cell.x, phi * rho, rho, 0.0);
+        POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+        return;
+    }
 
     if (layer > 11.5) {
         // A building's fittings: box `slot` of cityFittings, on lot (row,
@@ -1199,131 +1405,52 @@ void MAIN()
         return;
     }
 
-    vec2 P;          // centre line point: along from the block start, round (world units)
-    vec2 dir;        // its direction, in the same units
-    float r;         // tube radius
-    float hc;        // centre height off the wall
-    float tone = 0.5;
-    float far;       // collapse beyond this distance
-    float sCentre;   // the pipe's middle, along, for that
-    float vCentre;   // and round (the same for the whole pipe, so it goes whole)
-    float pieceLen = BLOCK;   // about how long a piece is (a cell)
+    // The lining and the light cables.
+    Piece p = pieceOf(layer, slot, UV1, blockIndex, circ);
+    float sCentre = s0 + p.middle.x;
 
-    if (layer > 2.5) {
-        // A light cable, straight along over everything.
-        P = vec2(ring * BLOCK, (UV1.y + 0.5) * circ / 6.0);
-        dir = vec2(1.0, 0.0);
-        r = 0.016;
-        hc = 0.36;
-        tone = (UV1.y + 0.5) / 6.0;      // pipes.frag reads which cable from this
-        far = 32.0;
-        sCentre = s0 + 0.5 * BLOCK;
-        vCentre = P.y;
-    } else {
-        float around = layer < 0.5 ? 6.0 : (layer < 1.5 ? 12.0 : 24.0);
-        float perBlock = layer < 0.5 ? 4.0 : (layer < 1.5 ? 8.0 : 16.0);
-        float rMin = layer < 0.5 ? 0.10 : (layer < 1.5 ? 0.045 : 0.02);
-        float rMax = layer < 0.5 ? 0.18 : (layer < 1.5 ? 0.09 : 0.042);
-        float base = layer < 0.5 ? 0.0 : (layer < 1.5 ? 0.13 : 0.22);
-        far = layer < 0.5 ? 32.0 : (layer < 1.5 ? 20.0 : 13.0);
-        float id = layer + 1.0;
+    // Off the pipe's ends, drawn finer by the fine mesh, or too far off to
+    // see: collapse to a point. A chamber has no light cables, and nothing
+    // crowded by its far pole.
+    float far = layer > 2.5 || layer < 0.5 ? 32.0 : (layer < 1.5 ? 20.0 : 13.0);
+    vec3 Tc, Rc, Oc;
+    vec3 at = surface(clamp(sCentre, 0.0, wallLen), p.middle.y / wallR, 0.0, Tc, Rc, Oc);
+    float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
+    bool gone = s0 > wallLen || s0 + BLOCK < 0.0 || camDist > far
+             || (!fine && fineFirst > -0.5 && b > fineFirst - 0.5 && b < fineFirst + 1.5)
+             || (layer > 2.5 && hasEnergy < 0.5);    // no light cables in this biome
+    if (hub) gone = gone || layer > 2.5 || roundScale(sCentre) < 0.5;
 
-        vec2 cellSize = vec2(BLOCK / perBlock, circ / around);
-        pieceLen = cellSize.x;
-        float count = 23.0 * perBlock;
-        float j = mod(blockIndex * perBlock + UV1.x, count);
-        float i = UV1.y;
-        float j1 = mod(j + 1.0, count);
-        float i1 = mod(i + 1.0, around);
-
-        // Thickness through each side (shared with the next cell).
-        float rW = mix(rMin, rMax, hash3(vec3(j, i, id + 0.1)));
-        float rE = mix(rMin, rMax, hash3(vec3(j1, i, id + 0.1)));
-        float rS = mix(rMin, rMax, hash3(vec3(j, i, id + 0.6)));
-        float rN = mix(rMin, rMax, hash3(vec3(j, i1, id + 0.6)));
-        float kind = hash3(vec3(j, i, id + 0.35));
-        tone = hash3(vec3(j, i, id + 0.8 + slot * 0.13));
-
-        vec2 p;
-        float u, rA, rB, lift = 0.0;
-        if (layer < 0.5) {
-            // A big pipe: straight along its row, one thickness all the way.
-            u = ring;
-            p = vec2(u - 0.5, 0.0);
-            dir = vec2(1.0, 0.0);
-            rA = rB = mix(rMin, rMax, hash3(vec3(i, 0.0, id + 0.1)));
-        } else if (kind < 0.3) {
-            // A crossing: straight across, one humping over the other.
-            bool weOver = hash3(vec3(j, i, id + 0.95)) < 0.5;
-            u = ring;
-            float hump = smoothstep(0.08, 0.38, u) * smoothstep(0.92, 0.62, u);
-            if (slot < 0.5) {
-                p = vec2(u - 0.5, 0.0); dir = vec2(1.0, 0.0); rA = rW; rB = rE;
-                if (weOver) lift = 2.1 * mix(rS, rN, 0.5) * hump;
-            } else {
-                p = vec2(0.0, u - 0.5); dir = vec2(0.0, 1.0); rA = rS; rB = rN;
-                if (!weOver) lift = 2.1 * mix(rW, rE, 0.5) * hump;
-            }
-        } else {
-            // Two elbows: west-north and east-south, or west-south and
-            // east-north. Each is the west-north one mirrored.
-            elbow(k, p, dir, u);
-            vec2 m;
-            if (kind < 0.65) {
-                if (slot < 0.5) { m = vec2(1.0, 1.0); rA = rW; rB = rN; }
-                else { m = vec2(-1.0, -1.0); rA = rE; rB = rS; }
-            } else {
-                if (slot < 0.5) { m = vec2(1.0, -1.0); rA = rW; rB = rS; }
-                else { m = vec2(-1.0, 1.0); rA = rE; rB = rN; }
-            }
-            p *= m;
-            dir *= m;
-        }
-        r = mix(rA, rB, smoothstep(0.4, 0.6, u));
-        hc = base + r + lift;
-        P = vec2((UV1.x + 0.5 + p.x) * cellSize.x, (i + 0.5 + p.y) * cellSize.y);
-        dir = normalize(dir * cellSize);
-        sCentre = s0 + (UV1.x + 0.5) * cellSize.x;
-        vCentre = (i + 0.5) * cellSize.y;
+    if (gone) {
+        vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+        vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = layer; vHeight = 0.0;
+        vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+        POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
     }
 
-    // The ring round the centre line: sideways on the wall, and up off it.
-    vec2 side = vec2(-dir.y, dir.x);
-    vec2 off = side * (r * cos(phi));
-    float h = hc + r * sin(phi);
-    float s = s0 + P.x + off.x;
-    float a = P.y / wallR + off.y / ((wallR - h) * roundScale(sCentre));
-
-    // Bent onto the pipe (or the chamber).
-    vec3 T, roundDir, radial;
-    vec3 pos = surface(s, a, h, T, roundDir, radial);
-    vec3 n = cos(phi) * (side.x * T + side.y * roundDir) - sin(phi) * radial;
+    vec3 C, T, side, up;
+    float s, h;
+    float u = ringAt(p, ring);
+    float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
+    vec3 n = cos(phi) * side + sin(phi) * up;
+    vec3 pos = C + r * n;
 
     vLocal = pos;
     vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
     vNormal = n;
-    vS = s;
+    vS = s + r * dot(n, Tc);
     vFlowS = s + sOffset;
-    vTone = tone;
+    vTone = p.tone;
     vLayer = layer;
-    vHeight = h;
+    vHeight = h + r * sin(phi);
     vFace = vec3(0.0);
     vBox = vec3(0.0);
     vOwn = -1.0;
     // Its surface, unrolled: along it (a big pipe's from the path, so it
     // carries on from cell to cell; a piece's from its start) and round
     // it, in world units, and its radius.
-    vPanel = vec4(layer < 0.5 ? s : (UV0.x + hash3(vec3(UV1, layer + slot))) * pieceLen, phi * r, r, 0.0);
+    vPanel = vec4(layer < 0.5 ? s : (u + hash3(vec3(UV1, layer + slot))) * p.cell.x, phi * r, r, 0.0);
     vKind = vec2(0.0);
-
-    // Off the pipe's ends, or too far off to see: collapse to a point. A
-    // chamber has no light cables, and nothing crowded by its far pole.
-    vec3 Tc, Rc, Oc;
-    vec3 at = surface(clamp(sCentre, 0.0, wallLen), vCentre / wallR, 0.0, Tc, Rc, Oc);
-    float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
-    bool gone = s0 > wallLen || s0 + BLOCK < 0.0 || camDist > far
-             || (layer > 2.5 && layer < 3.5 && hasEnergy < 0.5);    // no light cables in this biome
-    if (hub) gone = gone || layer > 2.5 || roundScale(sCentre) < 0.5;
-    POSITION = gone ? vec4(0.0, 0.0, 0.0, 1.0)
-                    : INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+    POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
 }

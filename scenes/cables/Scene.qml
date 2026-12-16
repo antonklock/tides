@@ -162,6 +162,8 @@ Item {
         // bright however near, and the darkest tones are pressed to black.
         property real brightLights: 2.0        // their strength
         property real cityLight: 2.0           // pools of light on the buildings, from their own lights
+        property real grimeBump: 2.2           // how rough the pipes' grime is
+        property real grimeAmount: 0.9         // and how dark (0: clean brown pipes)
         property real crush: 0.0022            // how deep the blacks are pressed (linear light; 0: not)
 
         // ---------------------------------------------------------- biomes
@@ -175,8 +177,8 @@ Item {
         //   pipeLight  how much the lining itself is lit, in pools (the
         //              city has lights of its own)
         readonly property var biomes: [
-            { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 3.0 },
-            { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 2.5 },
+            { name: "pipes",  weight: 1, energy: false, city: false, pipeLight: 4.5 },
+            { name: "energy", weight: 1, energy: true,  city: false, pipeLight: 4.0 },
             { name: "city",   weight: 1, energy: true,  city: true,  pipeLight: 0.0 }
         ]
         property real biomeStay: 0.25
@@ -855,17 +857,17 @@ Item {
         // three (base, setback, mast; NORMAL.y), each five faces of four
         // corners (VERTEX: corner, face). See pipes.vert.
         readonly property var liningLayers: [
-            { cellsAlong: 4, cellsRound: 6, sides: 10, pipes: 1 },
-            { cellsAlong: 8, cellsRound: 12, sides: 7, pipes: 2 },
-            { cellsAlong: 16, cellsRound: 24, sides: 5, pipes: 2 }
+            { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
+            { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
+            { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 }
         ]
         readonly property int liningRings: 8
         readonly property int cityAlong: 8         // the city: lots per block, along
         readonly property int cityRound: 18        // and round (a multiple of the 6 cables)
         readonly property int blocksPerPipe: 10    // covers the longest pipe
 
-        ProceduralMesh {
-            id: liningBlock
+        component LiningMesh: ProceduralMesh {
+            property bool fine: false
             Component.onCompleted: {
                 const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
                 const tubeAt = (layer, slot, cellAlong, cellRound, sides, rings) => {
@@ -875,7 +877,7 @@ Item {
                     for (let k = 0; k < rings; k++) {
                         for (let m = 0; m <= sides; m++) {
                             pos.push(Qt.vector3d(m, k, layer));
-                            nrm.push(Qt.vector3d(layer, slot, 0));
+                            nrm.push(Qt.vector3d(layer, slot, fine ? 1 : 0));
                             uv.push(Qt.vector2d(k / (rings - 1), m / sides));
                             uv1.push(Qt.vector2d(cellAlong, cellRound));
                         }
@@ -892,15 +894,80 @@ Item {
                     for (let j = 0; j < L.cellsAlong; j++)
                         for (let i = 0; i < L.cellsRound; i++)
                             for (let slot = 0; slot < L.pipes; slot++)
-                                tubeAt(layer, slot, j, i, L.sides, scene.liningRings);
+                                tubeAt(layer, slot, j, i, fine ? L.fineSides : L.sides, fine ? L.fineRings : scene.liningRings);
                 });
-                for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, 6, scene.liningRings);
+                for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, fine ? 14 : 6, fine ? 33 : scene.liningRings);
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
                 uv1s = uv1;
                 indexes = idx;
             }
+        }
+        LiningMesh { id: liningBlock }
+        LiningMesh { id: fineLining; fine: true }      // smoother, for the blocks by the ship
+
+        // Small pipes riding on one block of the lining's bigger ones, as
+        // tubes again (NORMAL: kind, which one, which of its cell's pipes
+        // it's on): along the big pipes (13, three bundles of three a cell),
+        // hoops round them (14), and along the middle ones (15, two bundles of three). See
+        // pipes.vert.
+        ProceduralMesh {
+            id: ridersBlock
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                const tubeAt = (kind, n, on, j, i, sides, rings) => {
+                    const first = pos.length, row = sides + 1;
+                    for (let k = 0; k < rings; k++) {
+                        for (let m = 0; m <= sides; m++) {
+                            pos.push(Qt.vector3d(m, k, kind));
+                            nrm.push(Qt.vector3d(kind, n, on));
+                            uv.push(Qt.vector2d(k / (rings - 1), m / sides));
+                            uv1.push(Qt.vector2d(j, i));
+                        }
+                    }
+                    for (let k = 0; k < rings - 1; k++) {
+                        for (let m = 0; m < sides; m++) {
+                            const a = first + k * row + m, b = a + 1;
+                            idx.push(a, a + row, b, b, a + row, b + row);
+                        }
+                    }
+                };
+                const big = scene.liningLayers[0], mid = scene.liningLayers[1];
+                for (let j = 0; j < big.cellsAlong; j++) {
+                    for (let i = 0; i < big.cellsRound; i++) {
+                        for (let n = 0; n < 9; n++) tubeAt(13, n, 0, j, i, 6, 18);
+                        for (let n = 0; n < 3; n++) tubeAt(14, n, 0, j, i, 5, 25);
+                    }
+                }
+                for (let j = 0; j < mid.cellsAlong; j++)
+                    for (let i = 0; i < mid.cellsRound; i++)
+                        for (let on = 0; on < mid.pipes; on++)
+                            for (let n = 0; n < 6; n++) tubeAt(15, n, on, j, i, 5, 25);
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
+        // The blocks by the ship, counted from fineFirst: those drawn
+        // finely, and those with small pipes on them.
+        InstanceList {
+            id: fineBlocks
+            instances: [
+                InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) }
+            ]
+        }
+        InstanceList {
+            id: riderBlocks
+            instances: [
+                InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) }
+            ]
         }
 
         // A junction's collars, one per arm (NORMAL.y), each with its fittings:
@@ -950,9 +1017,9 @@ Item {
                             }
                         }
                     }
-                    for (let n = 0; n < scene.collarArcs; n++) tubeAt(7, arm, n, 6, 28);
+                    for (let n = 0; n < scene.collarArcs; n++) tubeAt(7, arm, n, 12, 40);
                     for (let n = 0; n < scene.collarFeeders; n++)
-                        tubeAt(7, arm, scene.collarArcs + n, 6, 9);
+                        tubeAt(7, arm, scene.collarArcs + n, 12, 21);
                 }
                 positions = pos;
                 normals = nrm;
@@ -1182,6 +1249,8 @@ Item {
                 readonly property real shipIn: used ? scene.shipAt - t.start : -1000
                 readonly property real nearFirst: Math.max(0, Math.floor((shipIn - 0.6 + blockShift) / scene.lotLength))
                 readonly property bool near: inView && shipIn > -14
+                // The first of its blocks drawn finely (-100: none).
+                readonly property real fineFirst: inView && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100
                 // What's on its wall can be seen: not past what pipes.vert
                 // draws (30 units), nor behind the ship (a pipe not taken
                 // is, once its junction is).
@@ -1256,6 +1325,7 @@ Item {
                     geometry: liningBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
+                        id: tubeLining
                         shadingMode: CustomMaterial.Unshaded
                         cullMode: Material.NoCulling
                         vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
@@ -1313,14 +1383,32 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property real pipeLight: tube.t.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
+                }
+
+                // The same, finer, by the ship; and without a city, small
+                // pipes on its bigger ones.
+                Model {
+                    visible: tube.fineFirst >= 0
+                    geometry: fineLining
+                    instancing: fineBlocks
+                    materials: tubeLining
+                }
+                Model {
+                    visible: tube.fineFirst >= 0 && !tube.t.biome.city
+                    geometry: ridersBlock
+                    instancing: riderBlocks
+                    materials: tubeLining
                 }
 
                 // Its city, on the same blocks.
@@ -1387,9 +1475,12 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property real pipeLight: tube.t.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1468,9 +1559,12 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
+                        property real fineFirst: tube.fineFirst
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property real pipeLight: tube.t.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1492,6 +1586,7 @@ Item {
                 readonly property real nearFirst: 0
                 readonly property bool near: used && scene.shipAt > h.at - 15 && scene.shipAt < h.at + 4
                 readonly property bool inView: used && scene.shipAt > h.at - 34 && scene.shipAt < h.at + 4
+                readonly property real fineFirst: inView && scene.shipAt > h.at - 8.5 ? 0 : -100
                 visible: used
                 position: { scene.origin; return scene.local(h.pos); }
                 geometry: grid
@@ -1561,6 +1656,7 @@ Item {
                     geometry: liningBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
+                        id: hubLining
                         shadingMode: CustomMaterial.Unshaded
                         cullMode: Material.NoCulling
                         vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
@@ -1617,14 +1713,32 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property real pipeLight: hub.h.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
+                }
+
+                // The same, finer, by the ship; and without a city, small
+                // pipes on its bigger ones.
+                Model {
+                    visible: hub.fineFirst >= 0
+                    geometry: fineLining
+                    instancing: fineBlocks
+                    materials: hubLining
+                }
+                Model {
+                    visible: hub.fineFirst >= 0 && !hub.h.biome.city
+                    geometry: ridersBlock
+                    instancing: riderBlocks
+                    materials: hubLining
                 }
 
                 // Its city, on the same blocks.
@@ -1690,9 +1804,12 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property real pipeLight: hub.h.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
@@ -1771,9 +1888,12 @@ Item {
                         property real brightLights: scene.brightLights
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
+                        property real fineFirst: hub.fineFirst
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property real pipeLight: hub.h.biome.pipeLight
+                        property real grimeBump: scene.grimeBump
+                        property real grimeAmount: scene.grimeAmount
                         property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
