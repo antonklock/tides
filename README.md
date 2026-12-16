@@ -59,12 +59,22 @@ need Quickshell and stay Linux-only.
 
 ### Web
 
-`web/` plays the 2D scenes (planet-ring and ravine) in a browser with
-WebGL 2. It loads each scene's `scene.frag` as it is and rewrites the Qt
-header into GLSL ES 3.00 at load time, keeping the line numbers, so there's
-one copy of every shader. A scene's `web.js`, if it has one, is its
-`Scene.qml` for the web: its own uniforms, `roll()` and anything it draws
-on top (planet-ring's satellite boxes). Keep the two in step.
+`web/` plays planet-ring, ravine and cables in a browser with WebGL 2,
+from the same shader files Qt uses. A 2D scene's `scene.frag` is loaded as
+it is and its Qt header rewritten into GLSL ES 3.00 at load time, keeping
+the line numbers. A scene's `web.js`, if it has one, is its `Scene.qml` for
+the web: its own uniforms, `roll()` and anything it draws on top
+(planet-ring's satellite boxes). Keep the two in step.
+
+cables' `web.js` draws the whole scene itself. Its network, camera and roll
+code is `Scene.qml`'s, as it is there; its meshes are the same
+ProceduralMesh builders; and `wall.vert`, `wall.frag`, `pipes.vert`,
+`pipes.frag` and `effect.frag` are loaded unchanged, with a prelude standing
+in for Qt Quick 3D's built-in names (`VERTEX`, `INSTANCE_DATA`,
+`CAMERA_POSITION`, `FRAGCOLOR`, ...). Adding a material property in
+`Scene.qml` means adding it to `MATERIAL` there too. As in Qt, the view is
+drawn with 4x MSAA into a layer with the cockpit on top, and the glow and
+grain read its mipmaps.
 
 Serve the repository root (the page reads `../scenes/`) and open `web/`:
 
@@ -74,11 +84,16 @@ python3 -m http.server 8000     # then http://localhost:8000/web/
 
 The keys are the preview's (click or **R**, **[** and **]**), plus **F** or a
 double click for full screen; on a touch screen, tap for a new roll and
-swipe sideways to switch. The scene is in the address (`web/#ravine`).
-Served from localhost, a saved shader is reloaded within a second, with
-compile errors in red. The scenes are listed in `web/scenes.json`, with
-`"script": true` for one that has a `web.js`. The Qt Quick 3D scenes
-(ribbons, cables) aren't on the web yet.
+swipe sideways to switch. The scene is in the address (`web/#ravine`), and
+`?seed=123&t=40` holds a still frame, for comparing with Qt. Served from
+localhost, a saved shader is reloaded within a second, with compile errors
+in red. The scenes are listed in `web/scenes.json`, with `"script": true`
+for one that has a `web.js`. ribbons isn't on the web yet.
+
+cables is as heavy in a browser as in Qt: it wants a real GPU, and on a
+weak one the page can stop responding. Its `hash11` (in `pipes.frag`) is a
+sine hash, so some colours (which of the six light cables is bluer or
+greener) differ from GPU to GPU, in Qt as well as on the web.
 
 ### Login screen (greetd)
 
@@ -170,7 +185,7 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 tides            the command (symlink it into your PATH)
 play.py          plays the scenes without Quickshell (Windows, macOS)
 Player.qml       play.py's window
-web/             the 2D scenes in a browser (WebGL 2)
+web/             the scenes in a browser (WebGL 2)
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 Saver.qml        the screensaver: fade to black, scene, wake on input
