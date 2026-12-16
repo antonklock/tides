@@ -255,8 +255,8 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
         float density = (1.0 + fogWisps * (2.0 * wisp - 1.0))
                       * (fogNear + 2.0 * max(t - fogStart, 0.0) / (fogRange * fogRange));
         float a = exp(-max(density, 0.0) * dt);
-        // Near the ship the fog mostly veils; its glow builds with distance.
-        S += T * (1.0 - a) * light * mix(0.05, 1.0, smoothstep(3.0, 16.0, t));
+        // Near the ship the fog mostly veils; its glow only builds with distance.
+        S += T * (1.0 - a) * light * smoothstep(fogGlowNear, fogGlowFar, t);
         T *= a;
     }
     // Past the march, the plain fog takes the rest.
@@ -326,11 +326,16 @@ void MAIN()
     }
 
     // Into the dark: the glow carries a little farther than the walls.
-    col *= exp(-dist * fogDensity);
-    glow *= exp(-dist * fogDensity * 0.7);
+    // Near the ship it's as if the lights were off (darkNear..darkFar).
+    float lights = smoothstep(darkNear, darkFar, dist);
+    col *= exp(-dist * fogDensity) * mix(nearSurfaces, 1.0, lights);
+    glow *= exp(-dist * fogDensity * 0.7) * mix(nearLights, 1.0, lights);
     // Fog: clear near the ship, then everything, lights too, sinks into
     // it (see volumetricFog).
-    col = volumetricFog(col + glow, -V, dist) * intro;
+    col = volumetricFog(col + glow, -V, dist);
+    // Press the darkest tones to black.
+    float tone = max(col.r, max(col.g, col.b));
+    col *= tone / (tone + crush + 1e-6) * intro;
 
     // Tonemapping is off in Scene.qml: encode for the screen here.
     FRAGCOLOR = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);

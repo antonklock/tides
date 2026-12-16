@@ -28,6 +28,11 @@
 // light cables run down canyons. They stop well short of the middle, where
 // the ship flies, and are kept clear of the junctions.
 //
+// Near the ship the buildings are fitted out (layer 12, Scene.qml's
+// fittingsRow): bays, plant, pipes, walkways and railings break up their
+// walls, and their roofs carry plant and antennas, the tallest of them held
+// up by cables or standing on a lattice tower.
+//
 // A junction's chamber (isHub = 1) gets the same, on its sphere: there
 // "along" runs from the pole where the way in arrives (arm 0) round to the
 // far side, and "round" is the angle about that, so the cells close up
@@ -281,6 +286,32 @@ float plan(vec2 cell, out float height, out float cl, out bool big)
     return kind;
 }
 
+// A tower's (or low building's) shape on its lot, from its key: its middle
+// and half sizes, and those and the top of the tier set back on it.
+void towerShape(vec3 key, float kind, bool big, float height, vec2 cellSize,
+                out vec2 at, out vec2 foot, out bool setback, out vec2 footSet, out float hSet)
+{
+    vec2 room = cellSize * vec2(big ? 2.0 : 1.0, 1.0);
+    foot = 0.5 * room * vec2(mix(0.62, 0.9, hash3(key + 3.0)), mix(0.6, 0.88, hash3(key + 4.0)));
+    if (kind == K_LOW) foot *= 0.75;
+    at = (vec2(hash3(key + 5.0), hash3(key + 6.0)) - 0.5) * (room - 2.0 * foot)
+       + vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
+    setback = kind == K_TOWER && hash3(key + 7.0) < 0.6;
+    hSet = height + mix(0.03, 0.08, hash3(key + 8.0));
+    footSet = foot * mix(0.45, 0.75, hash3(key + 9.0));
+}
+
+// A point d out from face f of a building (0, 1: its ends along; 2, 3: its
+// sides), u across.
+vec2 onFace(float f, float u, float d, vec2 foot)
+{
+    return f < 0.5 ? vec2(-foot.x - d, u) : f < 1.5 ? vec2(foot.x + d, u)
+         : f < 2.5 ? vec2(u, -foot.y - d) : vec2(u, foot.y + d);
+}
+
+// The fittings (layer 12): what they are to pipes.frag.
+const float F_NONE = -1.0, F_BOX = 0.0, F_BAR = 1.0, F_RAIL = 2.0, F_LATTICE = 3.0, F_LAMP = 4.0;
+
 // A lathe's profile at ring k of 10: (h, r). P: R, H, base, variant.
 vec2 latheProfile(float shape, float k, vec4 P)
 {
@@ -407,6 +438,305 @@ void MAIN()
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
 
+    if (layer > 11.5) {
+        // A building's fittings: box `slot` of cityFittings, on lot (row,
+        // UV1.y), rows counted from nearFirst. What's on each building is
+        // picked from its lot's key, so it's the same however it's reached.
+        const float FAR = 13.0;                       // none beyond this
+        float row = nearFirst + INSTANCE_DATA.x;
+        float blockAt = floor(row / CITY_ALONG), j = row - blockAt * CITY_ALONG;
+        vec2 cellSize = vec2(BLOCK / CITY_ALONG, circ / CITY_ROUND);
+        vec2 mid = (vec2(j, UV1.y) + 0.5) * cellSize;
+        float sAt = (hub ? blockAt * BLOCK : (firstBlock + blockAt) * BLOCK - sOffset) + mid.x;
+        float n = slot;
+
+        vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+        vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = 12.0; vHeight = 0.0;
+        vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+        POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+
+        // Nothing where the building itself isn't (as for the city below).
+        vec3 Tc, Rc, Oc;
+        vec3 atLot = surface(clamp(sAt, 0.0, wallLen), mid.y / wallR, 0.0, Tc, Rc, Oc);
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(atLot, 1.0)).xyz - CAMERA_POSITION);
+        if (camDist > FAR) return;
+        float clear = sqrt(hubRadius * hubRadius - tubeRadius * tubeRadius) + 0.95;
+        if (hub ? (sAt > wallLen || roundScale(sAt) < 0.35 || nearArm(Oc, 0.655))
+                : (sAt < 0.2 || sAt > tubeLen - 0.2
+                   || (hubA.w > 0.5 && sAt < clear) || (hubB.w > 0.5 && sAt > tubeLen - clear))) return;
+
+        float blockId = hub ? hubSeed + blockAt : firstBlock + blockAt;
+        vec2 cell = vec2(mod(blockId * CITY_ALONG + j, 23.0 * CITY_ALONG), UV1.y);
+        float H, cl;
+        bool big;
+        float kind = plan(cell, H, cl, big);
+        vec3 key = vec3(cell, 90.0);
+
+        // The building: its middle, half sizes and height, and its roof's.
+        vec2 at = vec2(0.0), foot, footTop;
+        float top;
+        bool tiered = false;
+        if (kind == K_TOWER || kind == K_LOW) {
+            float hSet;
+            towerShape(key, kind, big, H, cellSize, at, foot, tiered, footTop, hSet);
+            top = tiered ? hSet : H;
+            if (!tiered) footTop = foot;
+        } else if (kind == K_RUNWAY) {
+            foot = footTop = 0.5 * cellSize * vec2(0.97, 0.72);
+            H = top = mix(0.4, 0.44, hash3(key + 3.0));
+        } else if (kind == K_CHIMNEY) {
+            foot = footTop = 0.5 * cellSize * vec2(0.85, 0.55);
+            H = top = mix(0.22, 0.3, hash3(key + 3.0));
+        } else if (kind == K_PYRAMID) {
+            foot = footTop = vec2(0.45 * min(cellSize.x, cellSize.y));
+            H = top = 0.22;
+        } else return;
+        bool roofed = kind == K_TOWER || kind == K_LOW || kind == K_CHIMNEY;
+
+        // They grow in as they come within range, and thin ones never get
+        // much thinner than a pixel, so they don't flicker.
+        float grow = 1.0 - smoothstep(0.75 * FAR, FAR, camDist);
+        float thin = 0.0003 * camDist;
+
+        // The lamps (78-91) sit on the antennas: 78-87 on the tips of the
+        // small ones, 88-91 up the tall mast, from its tip down. Each is
+        // worked out as its antenna, then put on it.
+        float lamp = n - 78.0;
+        bool isLamp = lamp > -0.5;
+        if (isLamp) n = lamp < 9.5 ? lamp + 60.0 : 70.0;
+        vec3 lampAt = vec3(0.0);
+        // How high antennas may reach: in a pipe the ship keeps to the
+        // middle, but by a junction it cuts the corner, up to 0.25 off it.
+        bool byHub = (hubA.w > 0.5 && sAt < 6.5) || (hubB.w > 0.5 && sAt > tubeLen - 6.5);
+        float ceiling = hub ? 0.9 : byHub ? 0.66 : 0.84;
+
+        vec3 k2 = vec3(cell, 200.0 + n);              // this fitting's own random numbers
+        float r1 = hash3(k2 + 0.1), r2 = hash3(k2 + 10.3), r3 = hash3(k2 + 20.7), r4 = hash3(k2 + 31.9);
+        float what = F_NONE, blink = 0.0;
+        vec2 c = vec2(0.0), hw = vec2(0.0);           // a box's middle, half sizes, bottom, top
+        float h0 = 0.0, h1 = 0.0;
+        vec3 P0 = vec3(0.0), P1 = vec3(0.0);          // a bar's ends, and half its thickness at each
+        float t0 = 0.0, t1 = 0.0;
+
+        if (n < 33.5) {
+            // On the walls. In groups that share a wall and a place on it:
+            // bays (0-9), each its own; plant (10-33) stacked in twos.
+            float m = n < 9.5 ? n : 10.0 + floor((n - 10.0) / 2.0);
+            float part = n < 9.5 ? 0.0 : mod(n - 10.0, 2.0);
+            vec3 kg = vec3(cell, 300.0 + m);
+            float g1 = hash3(kg + 0.1), g2 = hash3(kg + 10.3), g3 = hash3(kg + 20.7), g4 = hash3(kg + 31.9), g5 = hash3(kg + 41.3);
+            // Down a pipe the far ends of buildings are never seen.
+            float f = hub ? floor(g1 * 4.0) : g1 < 0.4 ? 0.0 : g1 < 0.7 ? 2.0 : 3.0;
+            float span = f < 1.5 ? foot.y : foot.x;
+            float w, deep;
+            if (n < 9.5) {
+                // A bay: a strip of the wall standing proud, most of the way up.
+                w = mix(0.007, 0.032, g3 * g3);
+                deep = mix(0.006, 0.024, g4);
+                h0 = g5 < 0.35 ? H * mix(0.2, 0.5, g3) : 0.0;
+                h1 = H * (g5 > 0.7 ? 1.03 : mix(0.55, 0.95, g5));
+                if (g2 < 0.9 || big) what = F_BOX;
+            } else {
+                // Plant: boxes one above the other, on the windows' grid.
+                w = mix(0.004, 0.018, g3 * g3);
+                deep = mix(0.004, 0.015, g4);
+                float tall = 0.0075 * (1.0 + floor(5.0 * g5 * g5));
+                h0 = 0.0075 * floor(mix(0.08, max(H - 2.0 * (tall + 0.0075), 0.08), hash3(kg + 51.7)) / 0.0075) + part * (tall + 0.0075);
+                h1 = h0 + tall - 0.0015;
+                w *= mix(0.7, 1.0, r1);
+                if (h1 < H - 0.004 && (kind != K_LOW || g2 < 0.5)) what = F_BOX;
+            }
+            w = min(w, span * 0.6);
+            deep *= grow;
+            c = onFace(f, (g2 * 2.0 - 1.0) * (span - w), 0.5 * deep, foot);
+            hw = f < 1.5 ? vec2(0.5 * deep, w) : vec2(w, 0.5 * deep);
+        } else if (n < 43.5) {
+            // Pipes: six up the walls, in threes side by side, then four
+            // along them.
+            float m = n - 34.0;
+            if (m < 5.5) {
+                vec3 kg = vec3(cell, 400.0 + floor(m / 3.0));
+                float g1 = hash3(kg + 0.1), g2 = hash3(kg + 10.3);
+                float f = hub ? floor(g1 * 4.0) : g1 < 0.34 ? 0.0 : g1 < 0.67 ? 2.0 : 3.0;
+                float span = f < 1.5 ? foot.y : foot.x;
+                t0 = t1 = mix(0.0015, 0.0038, r1);
+                vec2 p = onFace(f, (g2 * 2.0 - 1.0) * (span - 0.02) + (mod(m, 3.0) - 1.0) * 0.0095, t0 + 0.002, foot);
+                P0 = vec3(p, 0.0);
+                P1 = vec3(p, H * mix(0.5, 1.02, r2));
+            } else {
+                float f = hub ? floor(r1 * 4.0) : r1 < 0.3 ? 0.0 : r1 < 0.65 ? 2.0 : 3.0;
+                float span = f < 1.5 ? foot.y : foot.x;
+                t0 = t1 = mix(0.0015, 0.0045, r3);
+                float z = mix(0.12, H - 0.01, r2);
+                P0 = vec3(onFace(f, -span, t0 + 0.006, foot), z);
+                P1 = vec3(onFace(f, span * mix(0.2, 1.0, r4), t0 + 0.006, foot), z);
+            }
+            if (grow > 0.3) what = F_BAR;
+        } else if (n < 49.5) {
+            // Walkways right round it: a slab (44-46) with a railing (47-49).
+            float m = mod(n - 44.0, 3.0);
+            bool rail = n > 46.5;
+            vec3 kg = vec3(cell, 500.0 + m);
+            h0 = 0.0075 * floor(H * (0.35 + 0.22 * m + 0.14 * hash3(kg)) / 0.0075);
+            float deep = mix(0.008, 0.016, hash3(kg + 10.3)) * grow;
+            hw = foot + (rail ? deep - 0.0008 : deep);
+            h1 = h0 + 0.0018;
+            if (rail) { h0 = h1; h1 += 0.0075; }
+            if (hash3(kg + 20.7) < (big ? 0.95 : 0.65) && h1 < H - 0.01) what = rail ? F_RAIL : F_BOX;
+        } else if (n < 51.5) {
+            // Railings round the roof's edge (and its upper tier's).
+            bool upper = n > 50.5;
+            hw = (upper ? footTop : foot) - 0.002;
+            h0 = upper ? top : H;
+            h1 = h0 + 0.0085 * grow;
+            if (kind != K_RUNWAY && kind != K_PYRAMID && (!upper || tiered)) what = F_RAIL;
+        } else if (n < 59.5) {
+            // Plant on the roof.
+            hw = min(mix(vec2(0.004), vec2(0.028), vec2(r1 * r1, r2 * r2)), footTop * 0.4);
+            c = (vec2(r3, r4) * 2.0 - 1.0) * (footTop - hw - 0.006);
+            h0 = top;
+            h1 = top + mix(0.004, 0.026, hash3(k2 + 41.3)) * grow;
+            if (roofed) what = F_BOX;
+        } else if (n < 69.5) {
+            // Antennas: many small, fewer taller.
+            c = (vec2(r1, r2) * 2.0 - 1.0) * (footTop - 0.005);
+            P0 = vec3(c, top);
+            P1 = P0 + vec3(0.0, 0.0, min(mix(0.03, 0.22, r3 * r3), ceiling - top) * grow);
+            t0 = mix(0.0006, 0.0012, r4);
+            t1 = 0.6 * t0;
+            if (roofed && hash3(k2 + 41.3) < (kind == K_LOW ? 0.35 : 0.75)) what = F_BAR;
+            lampAt = P1;
+            if (isLamp) what = what == F_BAR && hash3(k2 + 51.7) < 0.75 ? F_LAMP : F_NONE;
+            blink = isLamp ? 1.0 + 0.98 * r4 : 0.0;
+        } else {
+            // A really tall mast, held up: by four cables to the roof's
+            // corners, or standing on a lattice tower. It keeps clear of
+            // the middle, where the ship flies (see ceiling).
+            vec3 kg = vec3(cell, 600.0);
+            float g1 = hash3(kg), g2 = hash3(kg + 10.3), g3 = hash3(kg + 20.7), g4 = hash3(kg + 31.9);
+            bool has = roofed && g1 < (big ? 0.85 : kind == K_TOWER ? 0.5 : 0.22);
+            bool lattice = g2 < 0.45;
+            vec2 foot2 = footTop * 0.8;
+            vec2 p = (vec2(g3, g4) - 0.5) * footTop * 0.5;
+            float tall = min(mix(0.22, 0.46, hash3(kg + 41.3)), ceiling - top) * grow;
+            float m = n - 70.0;
+            if (has && tall > 0.05) {
+                if (isLamp) {
+                    what = F_LAMP;
+                    float up = 1.0 - 0.25 * (lamp - 10.0);
+                    // On the side towards the ship, clear of the lattice.
+                    float wide = lattice && up < 0.62 ? mix(0.0075, 0.0026, up / 0.62) + 0.001 : 0.0;
+                    lampAt = vec3(p - vec2(wide, 0.0), top + tall * up);
+                    blink = 1.0 + 0.98 * g3;
+                } else if (lattice) {
+                    float waist = top + 0.62 * tall;
+                    if (m < 0.5) {                            // the lattice tower
+                        what = F_LATTICE;
+                        P0 = vec3(p, top); P1 = vec3(p, waist);
+                        t0 = 0.0075; t1 = 0.0026;
+                    } else if (m < 1.5) {                     // the mast on it
+                        what = F_BAR;
+                        P0 = vec3(p, waist); P1 = vec3(p, top + tall);
+                        t0 = 0.0012; t1 = 0.0006;
+                    } else if (m < 4.5) {                     // crossarms up it
+                        what = F_BAR;
+                        float z = mix(top, waist, 0.55 + 0.2 * (m - 2.0));
+                        float a = m * 1.1 + g3 * 6.0, l = 0.017 - 0.003 * (m - 2.0);
+                        vec3 arm = vec3(cos(a), sin(a), 0.0) * l;
+                        P0 = vec3(p, z) - arm; P1 = vec3(p, z) + arm;
+                        t0 = t1 = 0.0007;
+                    } else if (m < 6.5) {                     // dishes' boxes on it
+                        what = F_BOX;
+                        c = p + (m < 5.5 ? vec2(0.006, 0.0) : vec2(0.0, -0.006));
+                        hw = vec2(0.0035);
+                        h0 = mix(top, waist, m < 5.5 ? 0.5 : 0.82); h1 = h0 + 0.009 * grow;
+                    }
+                } else {
+                    if (m < 0.5) {                            // the mast
+                        what = F_BAR;
+                        P0 = vec3(p, top); P1 = vec3(p, top + tall);
+                        t0 = 0.0015; t1 = 0.0007;
+                    } else if (m < 4.5) {                     // its cables
+                        what = F_BAR;
+                        vec2 corner = vec2(m < 2.5 ? -1.0 : 1.0, mod(m, 2.0) < 0.5 ? -1.0 : 1.0);
+                        P0 = vec3(clamp(p + corner * 0.35 * tall, -foot2, foot2), top);
+                        P1 = vec3(p, top + 0.78 * tall);
+                        t0 = t1 = 0.0003;
+                    } else if (m < 6.5) {                     // crossbars
+                        what = F_BAR;
+                        float z = top + tall * (m < 5.5 ? 0.86 : 0.93);
+                        vec3 arm = (m < 5.5 ? vec3(0.011, 0.0, 0.0) : vec3(0.0, 0.007, 0.0));
+                        P0 = vec3(p, z) - arm; P1 = vec3(p, z) + arm;
+                        t0 = t1 = 0.0006;
+                    } else {                                  // its footing
+                        what = F_BOX;
+                        c = p; hw = vec2(0.006); h0 = top; h1 = top + 0.008 * grow;
+                    }
+                }
+            }
+        }
+        if (what < -0.5) return;
+        if (what == F_LAMP) {
+            // A few pixels across however far off it is (tips are bigger), so
+            // one right by the ship doesn't loom. A building leans in a
+            // little less than the wall's curve: near enough for this.
+            vec3 Tl, Rl, Ol;
+            vec3 there = surface(sAt + at.x + lampAt.x, mid.y / wallR + (at.y + lampAt.y) / ((wallR - 0.4 * lampAt.z) * roundScale(sAt)),
+                                 lampAt.z, Tl, Rl, Ol);
+            float lampDist = length((INSTANCE_MODEL_MATRIX * vec4(there, 1.0)).xyz - CAMERA_POSITION);
+            float size = min((lamp < 10.5 ? 0.00105 : 0.0008) * lampDist, 0.012) * grow;
+            c = lampAt.xy;
+            hw = vec2(size);
+            h0 = lampAt.z - size;
+            h1 = lampAt.z + size;
+        }
+
+        vec3 q, nq;
+        boxCorner(VERTEX.x, VERTEX.y, q, nq);
+        bool roof = VERTEX.y > 3.5;
+        vec3 lp, ln;
+        if (what == F_BAR || what == F_LATTICE) {
+            vec3 d = normalize(P1 - P0);
+            vec3 s1 = abs(d.z) > 0.9 ? vec3(1.0, 0.0, 0.0) : normalize(cross(d, vec3(0.0, 0.0, 1.0)));
+            vec3 s2 = cross(d, s1);
+            s1 = cross(s2, d);
+            float t = max(mix(t0, t1, q.z), thin);
+            vec3 side = s1 * q.x + s2 * q.y;
+            lp = mix(P0, P1, q.z) + side * t;
+            float len = length(P1 - P0);
+            // A bar's normals turn across its faces, as if it were round.
+            ln = what == F_LATTICE ? nq.x * s1 + nq.y * s2 + nq.z * d : normalize(roof ? d : side);
+            float across = VERTEX.y < 1.5 ? q.y : q.x;
+            vPanel = vec4(across * t, q.z * len, t, len);
+            vFace = vec3(across * t, lp.z, roof ? 1.0 : 0.0);
+            vBox.x = max(P0.z, P1.z);
+        } else {
+            lp = vec3(c + q.xy * hw, mix(h0, h1, q.z));
+            ln = nq;
+            vFace = vec3(VERTEX.y < 1.5 ? q.y * hw.y : q.x * hw.x, lp.z, roof ? 1.0 : 0.0);
+            vPanel = roof ? vec4(q.x * hw.x, q.y * hw.y, hw)
+                          : vec4(vFace.x, lp.z - h0, VERTEX.y < 1.5 ? hw.y : hw.x, h1 - h0);
+            vBox.x = h1;
+        }
+        lp.xy += at;
+        vBox.y = hash3(k2 + 61.1);
+        vBox.z = blink;
+
+        float s = sAt + lp.x;
+        float a = mid.y / wallR + lp.y / ((wallR - 0.4 * lp.z) * roundScale(sAt));
+        vec3 T, roundDir, radial;
+        vec3 pos = surface(s, a, lp.z, T, roundDir, radial);
+        vLocal = pos;
+        vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
+        vNormal = ln.x * T + ln.y * roundDir - ln.z * radial;
+        vS = s;
+        vTone = hash3(k2 + 71.9);
+        vHeight = lp.z;
+        vKind = vec2(what, isLamp ? lamp : n);
+        POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+        return;
+    }
+
     if (layer > 8.5) {
         // A transfer station, where light cable c ends at a junction (end
         // INSTANCE_DATA.x: 0 the pipe's start, 1 its end). In the cable's
@@ -438,10 +768,10 @@ void MAIN()
             else if (n < 1.5) { lo = vec3(0.29, -0.08, 0.47); hi = vec3(0.49, 0.08, 0.49); }
             else if (n < 2.5) { lo = vec3(0.33, -0.115, 0.16); hi = vec3(0.45, -0.07, 0.34); }
             else if (n < 3.5) { lo = vec3(0.33, 0.07, 0.16); hi = vec3(0.45, 0.115, 0.34); }
-            else if (n < 4.5) { lo = vec3(0.325, -0.05, 0.49); hi = vec3(0.335, -0.04, 0.62); }
-            else if (n < 5.5) { lo = vec3(0.445, 0.04, 0.49); hi = vec3(0.455, 0.05, 0.58); }
-            else if (n < 6.5) { lo = vec3(0.326, -0.085, 0.585); hi = vec3(0.334, -0.005, 0.592); }
-            else              { lo = vec3(0.446, 0.01, 0.55); hi = vec3(0.454, 0.08, 0.556); }
+            else if (n < 4.5) { lo = vec3(0.3285, -0.0465, 0.49); hi = vec3(0.3315, -0.0435, 0.55); }
+            else if (n < 5.5) { lo = vec3(0.4485, 0.0435, 0.49); hi = vec3(0.4515, 0.0465, 0.53); }
+            else if (n < 6.5) { lo = vec3(0.329, -0.06, 0.534); hi = vec3(0.331, -0.03, 0.536); }
+            else              { lo = vec3(0.449, 0.033, 0.518); hi = vec3(0.451, 0.057, 0.52); }
             vec3 q, nq;
             boxCorner(VERTEX.x, VERTEX.y, q, nq);
             vec3 mid = 0.5 * (lo + hi), hw = 0.5 * (hi - lo);
@@ -544,12 +874,12 @@ void MAIN()
             float hSet = hBase + mix(0.02, 0.05, hash3(key + 8.0));
             float hTop = hasSetback ? hSet : hBase;
             bool hasMast = hash3(key + 9.0) < 0.5;
-            float hMast = hTop + mix(0.05, 0.1, hash3(key + 10.0));
+            float hMast = hTop + mix(0.02, 0.04, hash3(key + 10.0));
             float h0 = 0.0, h1 = hBase;
             vec2 hw = foot;
             bool exists = true;
             if (tier > 1.5) {
-                h0 = hTop; h1 = hMast; hw = vec2(0.006);
+                h0 = hTop; h1 = hMast; hw = vec2(0.0015);
                 exists = hasMast;
             } else if (tier > 0.5) {
                 h0 = hBase; h1 = hSet; hw = foot * mix(0.45, 0.75, hash3(key + 11.0));
@@ -701,15 +1031,11 @@ void MAIN()
             vec2 c = vec2(0.0), hw = vec2(0.0);
             float h0 = 0.0, h1 = 0.0;
             if (kind == K_TOWER || kind == K_LOW) {
-                float span = big ? 2.0 : 1.0;
-                vec2 room = cellSize * vec2(span, 1.0);
-                vec2 foot = 0.5 * room * vec2(mix(0.62, 0.9, hash3(key + 3.0)), mix(0.6, 0.88, hash3(key + 4.0)));
-                if (kind == K_LOW) foot *= 0.75;
-                vec2 at = (vec2(hash3(key + 5.0), hash3(key + 6.0)) - 0.5) * (room - 2.0 * foot)
-                        + vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
-                bool setback = kind == K_TOWER && hash3(key + 7.0) < 0.6;
-                float hSet = height + mix(0.03, 0.08, hash3(key + 8.0));
-                vec2 footSet = foot * mix(0.45, 0.75, hash3(key + 9.0));
+                vec2 room = cellSize * vec2(big ? 2.0 : 1.0, 1.0);
+                vec2 at, foot, footSet;
+                bool setback;
+                float hSet;
+                towerShape(key, kind, big, height, cellSize, at, foot, setback, footSet, hSet);
                 float top = setback ? hSet : height;
                 bool annex = kind == K_TOWER && cl > 0.4 && hash3(key + 10.0) < 0.65;
                 bool mast = kind == K_TOWER && hash3(key + 11.0) < 0.35;
@@ -729,7 +1055,7 @@ void MAIN()
                     h0 = 0.0; h1 = height * mix(0.45, 0.8, hash3(key + 14.0)); exists = annex;
                 } else {                                  // a mast
                     c = at + (vec2(hash3(key + 15.0), hash3(key + 16.0)) - 0.5) * (setback ? footSet : foot);
-                    hw = vec2(0.006); h0 = top; h1 = top + mix(0.05, 0.09, hash3(key + 17.0)); exists = mast;
+                    hw = vec2(0.0015); h0 = top; h1 = top + mix(0.04, 0.09, hash3(key + 17.0)); exists = mast;
                     vBox.z = 1.0 + hash3(key + 18.0);
                 }
             } else if (kind == K_RUNWAY) {
@@ -766,9 +1092,9 @@ void MAIN()
                     c = vec2(0.0); hw = vec2(0.16, 0.008); h0 = 0.19; h1 = 0.21; exists = true;
                 } else if (part < 4.5) {                  // clamps on the cable (at 0.36), either side of the dish
                     c = vec2((part < 3.5 ? -1.0 : 1.0) * 0.065, 0.0); hw = vec2(0.016, 0.024); h0 = 0.333; h1 = 0.387; exists = true;
-                } else if (part < 6.5) {                  // antennas up from the dish's rim, past the cable
-                    c = vec2(0.0, (part < 5.5 ? -1.0 : 1.0) * 0.1); hw = vec2(0.004); h0 = 0.31;
-                    h1 = part < 5.5 ? 0.46 : 0.42; exists = true;
+                } else if (part < 6.5) {                  // antennas up from the dish's rim, about to the cable
+                    c = vec2(0.0, (part < 5.5 ? -1.0 : 1.0) * 0.1); hw = vec2(0.0012); h0 = 0.31;
+                    h1 = part < 5.5 ? 0.39 : 0.365; exists = true;
                     vBox.z = 1.0 + hash3(key + 18.0 + part);
                 } else {                                  // the pickup, from the dish up to the cable
                     c = vec2(0.0); hw = vec2(0.01); h0 = 0.32; h1 = 0.36; exists = true;
@@ -817,11 +1143,10 @@ void MAIN()
                 shape = K_STATION;
             } else if (kind == K_TOWER && hash3(key + 19.0) < 0.4) {
                 // A small tank on the roof.
-                vec2 foot = 0.5 * cellSize * vec2(big ? 2.0 : 1.0, 1.0) * vec2(mix(0.62, 0.9, hash3(key + 3.0)), mix(0.6, 0.88, hash3(key + 4.0)));
-                vec2 at = (vec2(hash3(key + 5.0), hash3(key + 6.0)) - 0.5) * (cellSize * vec2(big ? 2.0 : 1.0, 1.0) - 2.0 * foot)
-                        + vec2(big ? 0.5 * cellSize.x : 0.0, 0.0);
-                bool setback = hash3(key + 7.0) < 0.6;
-                float hSet = height + mix(0.03, 0.08, hash3(key + 8.0));
+                vec2 at, foot, footSet;
+                bool setback;
+                float hSet;
+                towerShape(key, kind, big, height, cellSize, at, foot, setback, footSet, hSet);
                 c = at + foot * vec2(0.45, -0.4) * (setback ? 0.4 : 1.0);
                 P = vec4(mix(0.016, 0.026, hash3(key + 20.0)), 0.025, setback ? hSet : height, 0.0);
                 shape = K_TANK;

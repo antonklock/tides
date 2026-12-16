@@ -110,7 +110,7 @@ Item {
         property real revision: root.revision
 
         // ------------------------------------------------------------- tweaks
-        property real speed: 1.2               // camera, world units per second
+        property real speed: 1.8               // camera, world units per second
         property real tubeRadius: 1.0          // the pipes
         property real hubRadius: 1.75          // the junction chambers
         property real continueChance: 0.35     // a node is a plain joint, not a junction
@@ -144,11 +144,25 @@ Item {
         property real cornerCut: 5.5           // camera's curve through a junction, units each side (< lead)
         property real fogDensity: 0.14         // how fast the pipe fades into the dark
         property color fogColor: "black"       // the fog everything sinks into with distance
-        property real fogStart: 3.0            // clear up to here (units)
-        property real fogRange: 9.0            // then thickening: 63% at start + range, 98% at start + 2 range
+        property real fogStart: 1.5            // clear up to here (units)
+        property real fogRange: 7.0            // then thickening: 63% at start + range, 98% at start + 2 range
         property color fogLight: "#123c78"     // the fog lit by the light ahead (scattered towards the ship)
         property real fogWisps: 0.8            // how uneven the fog is (0: even)
         property real fogNear: 0.022           // a thin fog right up to the ship, per unit (fogStart only holds back the thick part)
+        property real fogGlowNear: 2.0         // the fog is dark up to here (units),
+        property real fogGlowFar: 12.0         // and glows in full from here
+        // The dark near the ship, as if the lights there were off: surfaces
+        // and lights are down to these fractions up to darkNear, and come
+        // back in full by darkFar.
+        property real darkNear: 2.0            // units
+        property real darkFar: 11.0
+        property real nearSurfaces: 0.015      // 1: no darker near the ship
+        property real nearLights: 0.06
+        // Contrast: a few lights (some windows, masts' tips, lamps) stay
+        // bright however near, and the darkest tones are pressed to black.
+        property real brightLights: 2.0        // their strength
+        property real cityLight: 2.0           // pools of light on the buildings, from their own lights
+        property real crush: 0.0022            // how deep the blacks are pressed (linear light; 0: not)
 
         // Straight length of a pipe at a junction. The arms only overlap near
         // the centre (branches at least ~50 degrees apart part within 2.5 radii),
@@ -164,6 +178,8 @@ Item {
         property var tubes: []
         property var hubs: []
         property var origin: [0, 0, 0]
+        property real shipAt: 0                // how far along the path the ship is, in whole lots
+        readonly property real lotLength: wrapLength / 23 / cityAlong
         readonly property int tubeSlots: 24
         readonly property int hubSlots: 8
 
@@ -392,8 +408,12 @@ Item {
                 if (seg.start > D + 60) break;
                 t.push(seg);
                 if (seg.endHub) {
+                    seg.endHub.at = seg.start + seg.len;
                     h.push(seg.endHub);
-                    for (const stub of seg.endHub.stubs) t.push(stub);
+                    for (const stub of seg.endHub.stubs) {
+                        stub.start = seg.endHub.at;
+                        t.push(stub);
+                    }
                 }
             }
             if (t.length > tubeSlots) console.warn("cables: more pipes than slots:", t.length);
@@ -414,6 +434,7 @@ Item {
 
         function advance() {
             const D = speed * time;
+            shipAt = Math.floor(D / lotLength) * lotLength;
             if (!net || D < net.chain[0].start || D > net.chain[net.chain.length - 1].start + 200)
                 rebuild(D);
             else
@@ -951,6 +972,75 @@ Item {
             }
         }
 
+        // The fittings of one row of lots round the wall (UV1.y: which lot):
+        // for each, cityFittings boxes (layer 12; VERTEX = corner, face;
+        // NORMAL.y which) that pipes.vert makes into what's on its building:
+        // bays, plant, pipes, walkways and railings on the walls, boxes and
+        // antennas with their lamps on the roof. Only drawn for the nearFittings rows ahead
+        // of the ship (INSTANCE_DATA.x, counted from nearFirst).
+        readonly property int cityFittings: 92
+        readonly property int nearFittings: 28
+
+        ProceduralMesh {
+            id: fittingsRow
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                for (let i = 0; i < scene.cityRound; i++) {
+                    for (let n = 0; n < scene.cityFittings; n++) {
+                        for (let face = 0; face < 5; face++) {
+                            const first = pos.length;
+                            for (let c = 0; c < 4; c++) {
+                                pos.push(Qt.vector3d(c, face, 0));
+                                nrm.push(Qt.vector3d(12, n, 0));
+                                uv.push(Qt.vector2d(0, 0));
+                                uv1.push(Qt.vector2d(0, i));
+                            }
+                            idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                        }
+                    }
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
+        InstanceList {
+            id: fittingsRows
+            instances: [
+                InstanceListEntry { customData: Qt.vector4d(0, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(1, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(2, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(3, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(4, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(5, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(6, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(7, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(8, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(9, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(10, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(11, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(12, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(13, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(14, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(15, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(16, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(17, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(18, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(19, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(20, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(21, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(22, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(23, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(24, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(25, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(26, 0, 0, 0) },
+                InstanceListEntry { customData: Qt.vector4d(27, 0, 0, 0) }
+            ]
+        }
+
         // A transfer station, where the six light cables end at a junction:
         // per cable (NORMAL.z), eight boxes (layer 9: the terminal, its cap,
         // buttresses, antennas; VERTEX = corner, face) and two tesla coils
@@ -1029,10 +1119,10 @@ Item {
 
         // An empty slot's values.
         readonly property var noTube: ({ p0: [0, 0, 0], len: 1, leadA: 0, leadB: 0, bezLen: 1,
-                                         sOffset: 0, startArm: -1, u: tubeUniforms({
+                                         sOffset: 0, start: 0, endKind: 1, startArm: -1, u: tubeUniforms({
             b: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]], d0: [0, 0, 1], d1: [0, 0, 1],
             up: [0, 1, 0], endLocal: [0, 0, 1], startHub: null, endHub: null }) })
-        readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, u: { arms: armUniforms([]) } })
+        readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, at: 0, u: { arms: armUniforms([]) } })
 
         // ---------------------------------------------------------- the pipes
         Repeater3D {
@@ -1043,6 +1133,16 @@ Item {
                 required property int index
                 readonly property bool used: index < scene.tubes.length
                 readonly property var t: used ? scene.tubes[index] : scene.noTube
+                // Its first row of lots with fittings: just behind the ship
+                // (counted from its first block's start, see pipes.vert).
+                readonly property real blockShift: t.sOffset - Math.floor(t.sOffset / (8 * scene.lotLength)) * 8 * scene.lotLength
+                readonly property real shipIn: used ? scene.shipAt - t.start : -1000
+                readonly property real nearFirst: Math.max(0, Math.floor((shipIn - 0.6 + blockShift) / scene.lotLength))
+                readonly property bool near: inView && shipIn > -14
+                // What's on its wall can be seen: not past what pipes.vert
+                // draws (30 units), nor behind the ship (a pipe not taken
+                // is, once its junction is).
+                readonly property bool inView: shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1)
                 visible: used
                 position: { scene.origin; return scene.local(t.p0); }
                 geometry: grid
@@ -1094,6 +1194,14 @@ Item {
                     property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                     property real fogWisps: scene.fogWisps
                     property real fogNear: scene.fogNear
+                    property real fogGlowNear: scene.fogGlowNear
+                    property real fogGlowFar: scene.fogGlowFar
+                    property real darkNear: scene.darkNear
+                    property real darkFar: scene.darkFar
+                    property real nearSurfaces: scene.nearSurfaces
+                    property real nearLights: scene.nearLights
+                    property real brightLights: scene.brightLights
+                    property real crush: scene.crush
                     property real fogTime: scene.time
                     property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
@@ -1101,6 +1209,7 @@ Item {
 
                 // Its lining of small pipes, at the same place.
                 Model {
+                    visible: tube.inView
                     geometry: liningBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
@@ -1152,6 +1261,16 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: tube.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
@@ -1160,9 +1279,11 @@ Item {
 
                 // Its city, on the same blocks.
                 Model {
+                    visible: tube.inView
                     geometry: cityBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
+                        id: tubeCity
                         shadingMode: CustomMaterial.Unshaded
                         cullMode: Material.NoCulling
                         vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
@@ -1211,14 +1332,33 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: tube.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
                 }
 
+                // And its fittings, near the ship.
+                Model {
+                    visible: tube.near
+                    geometry: fittingsRow
+                    instancing: fittingsRows
+                    materials: tubeCity
+                }
+
                 // Transfer stations where its light cables end at a junction.
                 Model {
+                    visible: tube.inView
                     geometry: stationBlock
                     instancing: stationEnds
                     materials: CustomMaterial {
@@ -1270,6 +1410,16 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: tube.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
@@ -1287,6 +1437,9 @@ Item {
                 required property int index
                 readonly property bool used: index < scene.hubs.length
                 readonly property var h: used ? scene.hubs[index] : scene.noHub
+                readonly property real nearFirst: 0
+                readonly property bool near: used && scene.shipAt > h.at - 15 && scene.shipAt < h.at + 4
+                readonly property bool inView: used && scene.shipAt > h.at - 34 && scene.shipAt < h.at + 4
                 visible: used
                 position: { scene.origin; return scene.local(h.pos); }
                 geometry: grid
@@ -1337,6 +1490,14 @@ Item {
                     property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                     property real fogWisps: scene.fogWisps
                     property real fogNear: scene.fogNear
+                    property real fogGlowNear: scene.fogGlowNear
+                    property real fogGlowFar: scene.fogGlowFar
+                    property real darkNear: scene.darkNear
+                    property real darkFar: scene.darkFar
+                    property real nearSurfaces: scene.nearSurfaces
+                    property real nearLights: scene.nearLights
+                    property real brightLights: scene.brightLights
+                    property real crush: scene.crush
                     property real fogTime: scene.time
                     property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                     property real intro: scene.intro
@@ -1344,6 +1505,7 @@ Item {
 
                 // Its lining of small pipes.
                 Model {
+                    visible: hub.inView
                     geometry: liningBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
@@ -1394,6 +1556,16 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: hub.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
@@ -1402,9 +1574,11 @@ Item {
 
                 // Its city, on the same blocks.
                 Model {
+                    visible: hub.inView
                     geometry: cityBlock
                     instancing: liningBlocks
                     materials: CustomMaterial {
+                        id: hubCity
                         shadingMode: CustomMaterial.Unshaded
                         cullMode: Material.NoCulling
                         vertexShader: Qt.resolvedUrl("pipes.vert") + "?rev=" + scene.revision
@@ -1452,15 +1626,34 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: hub.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
                     }
                 }
 
+                // And its fittings, near the ship.
+                Model {
+                    visible: hub.near
+                    geometry: fittingsRow
+                    instancing: fittingsRows
+                    materials: hubCity
+                }
+
                 // The collars over the seams where the arms meet it, with
                 // their fittings.
                 Model {
+                    visible: hub.inView
                     geometry: collarBlock
                     instancing: oneBlock
                     materials: CustomMaterial {
@@ -1511,6 +1704,16 @@ Item {
                         property vector3d fogLight: Qt.vector3d(scene.fogLight.r, scene.fogLight.g, scene.fogLight.b)
                         property real fogWisps: scene.fogWisps
                         property real fogNear: scene.fogNear
+                        property real fogGlowNear: scene.fogGlowNear
+                        property real fogGlowFar: scene.fogGlowFar
+                        property real darkNear: scene.darkNear
+                        property real darkFar: scene.darkFar
+                        property real nearSurfaces: scene.nearSurfaces
+                        property real nearLights: scene.nearLights
+                        property real brightLights: scene.brightLights
+                        property real crush: scene.crush
+                        property real nearFirst: hub.nearFirst
+                        property real cityLight: scene.cityLight
                         property real fogTime: scene.time
                         property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                         property real intro: scene.intro
