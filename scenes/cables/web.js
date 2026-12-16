@@ -4,7 +4,8 @@
 // The View3D's tweaks, biomes, space, the network, the camera's path, its
 // roll and the cockpit's sway (from `let speed` to roll() below) are
 // Scene.qml's own code, as it is there, with Qt's vector types as plain
-// arrays and its properties as variables. The meshes are its ProceduralMesh
+// arrays and its properties as variables. web/sync-cables.py copies it in
+// between the two marker lines below: run that, don't edit it here. The meshes are its ProceduralMesh
 // builders. The shaders are the same files Qt Quick 3D compiles (wall.*,
 // pipes.*, space.*), given a prelude here that stands in for
 // Quick3D's: its built-in names (VERTEX, UV0, INSTANCE_DATA, MODEL_MATRIX,
@@ -399,6 +400,7 @@ export default function create(ctx) {
     let time = 0, intro = 0, seed = 0;
     let camPos = [0, 0, 0], camBasis = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1] };
 
+    // ---- From Scene.qml, by web/sync-cables.py: edit it there, not here.
     let speed = 1.8;               // camera, world units per second
     let tubeRadius = 1.0;          // the pipes
     let hubRadius = 1.75;          // the junction chambers
@@ -1207,15 +1209,12 @@ export default function create(ctx) {
         cockpitRot = c.x[2];
     }
 
-    // The rotation taking the camera's axes (x right, y up, z back) to X, Y, Z.
-
-    // Energy pulses: how far they've moved, wrapped (double precision here).
-
     function roll() {
         seed = Math.random() * 1000;
         net = null;
         advance();
     }
+    // ---- End of Scene.qml's code.
 
     // --------------------------------------------------------- GL objects
     const vaos = [];

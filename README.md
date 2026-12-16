@@ -71,9 +71,19 @@ code is `Scene.qml`'s, as it is there; its meshes are the same
 ProceduralMesh builders; and its shaders (`wall.*`, `pipes.*`, `space.*`
 and `effect.frag`) are loaded unchanged, with a prelude standing in for Qt
 Quick 3D's built-in names (`VERTEX`, `INSTANCE_DATA`, `CAMERA_POSITION`,
-`FRAGCOLOR`, ...). Adding a material property in `Scene.qml` means adding
-it to `MATERIALS` there too, and a new mesh or Model means adding it to
-`render()`. As in Qt, the view is
+`FRAGCOLOR`, ...).
+
+After changing cables' `Scene.qml`, run:
+
+```bash
+python3 web/sync-cables.py          # --check: only say if web.js is behind
+```
+
+It copies the View3D's code (tweaks, biomes, space, network, camera, roll,
+sway) into `web.js` again, between its two marker lines, and says which
+material properties or meshes `web.js` doesn't know yet. Those it can't do
+itself: a new material property goes into `MATERIALS` in `web.js`, and a
+new mesh or Model into its builders and `render()`. As in Qt, the view is
 drawn with 4x MSAA into a layer with the cockpit on top, and the glow and
 grain read its mipmaps.
 
@@ -186,7 +196,8 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 tides            the command (symlink it into your PATH)
 play.py          plays the scenes without Quickshell (Windows, macOS)
 Player.qml       play.py's window
-web/             the scenes in a browser (WebGL 2)
+web/             the scenes in a browser (WebGL 2); sync-cables.py
+                 brings cables' web.js in step with its Scene.qml
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 SceneClock.qml   the clock both of these run scenes on
