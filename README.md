@@ -188,6 +188,7 @@ Player.qml       play.py's window
 web/             the scenes in a browser (WebGL 2)
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
+SceneClock.qml   the clock both of these run scenes on
 Saver.qml        the screensaver: fade to black, scene, wake on input
 Greeter.qml      the greetd login screen
 scenes/<name>/

@@ -69,6 +69,9 @@ void main()
         vec3 b = blurred(qt_TexCoord0, 2.0) * 0.30 + blurred(qt_TexCoord0, 3.0) * 0.25
                + blurred(qt_TexCoord0, 4.0) * 0.20 + blurred(qt_TexCoord0, 5.0) * 0.15
                + blurred(qt_TexCoord0, 6.0) * 0.10;
+        // Only what's properly lit glows: a faint veil would grey the blacks.
+        float lit = max(b.r, max(b.g, b.b));
+        b *= max(lit - 0.012, 0.0) / max(lit, 1e-5);
         vec3 lin = pow(src.rgb, vec3(2.2)) + glow * b;
         src.rgb = pow(lin, vec3(1.0 / 2.2));
     }
@@ -80,7 +83,7 @@ void main()
 
     // Strongest in the midtones; a floor so the blacks still move.
     float luma = dot(src.rgb, vec3(0.299, 0.587, 0.114));
-    float amount = grain * (0.1 + 0.9 * luma * (1.0 - luma) + 0.08 * sqrt(luma));
+    float amount = grain * (0.05 + 0.9 * luma * (1.0 - luma) + 0.08 * sqrt(luma));
     vec3 col = max(src.rgb + g * amount, 0.0);
     fragColor = vec4(col, 1.0) * src.a * qt_Opacity;
 }

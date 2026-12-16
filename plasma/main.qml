@@ -14,11 +14,13 @@ WallpaperItem {
     }
 
     Scene {
+        id: scene
         anchors.fill: parent
         Component.onCompleted: roll()
 
-        NumberAnimation on time {
-            from: 0; to: 100000; duration: 100000000; loops: Animation.Infinite
+        SceneClock {
+            target: scene
+            running: true
         }
         NumberAnimation on intro {
             from: 0; to: 1; duration: 2200; easing.type: Easing.OutCubic
