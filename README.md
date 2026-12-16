@@ -36,6 +36,27 @@ The default scene is `planet-ring`.
 - **Hover** a planet-ring satellite for a box about a real spacecraft that
   went to Saturn. This works on the wallpaper too, over empty desktop.
 
+### Windows and macOS
+
+Quickshell only runs on Linux, but the scenes are plain Qt Quick, so
+`play.py` plays them in the same preview window anywhere Qt runs. It uses
+[PySide6](https://pypi.org/project/PySide6/), which brings Qt, Qt Quick 3D
+and the `qsb` shader compiler; Qt draws with Direct3D on Windows and Metal
+on macOS.
+
+```bash
+pip install PySide6
+python play.py [scene]     # default planet-ring
+python play.py --list
+```
+
+The keys are the preview's (click or **R**, **[** and **]**), plus **F**,
+**F11** or a double click for full screen and **Esc** to leave it or quit.
+Saving a scene's shader recompiles it and swaps it in, with compile errors
+shown in red; edits to QML files need a restart. `Player.qml` is the window.
+The other modes (splash, wallpaper, screensaver, login and lock screens)
+need Quickshell and stay Linux-only.
+
 ### Login screen (greetd)
 
 `Greeter.qml` is a full login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/):
@@ -124,6 +145,8 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 
 ```
 tides            the command (symlink it into your PATH)
+play.py          plays the scenes without Quickshell (Windows, macOS)
+Player.qml       play.py's window
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 Saver.qml        the screensaver: fade to black, scene, wake on input
