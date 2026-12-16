@@ -57,6 +57,29 @@ shown in red; edits to QML files need a restart. `Player.qml` is the window.
 The other modes (splash, wallpaper, screensaver, login and lock screens)
 need Quickshell and stay Linux-only.
 
+### Web
+
+`web/` plays the 2D scenes (planet-ring and ravine) in a browser with
+WebGL 2. It loads each scene's `scene.frag` as it is and rewrites the Qt
+header into GLSL ES 3.00 at load time, keeping the line numbers, so there's
+one copy of every shader. A scene's `web.js`, if it has one, is its
+`Scene.qml` for the web: its own uniforms, `roll()` and anything it draws
+on top (planet-ring's satellite boxes). Keep the two in step.
+
+Serve the repository root (the page reads `../scenes/`) and open `web/`:
+
+```bash
+python3 -m http.server 8000     # then http://localhost:8000/web/
+```
+
+The keys are the preview's (click or **R**, **[** and **]**), plus **F** or a
+double click for full screen; on a touch screen, tap for a new roll and
+swipe sideways to switch. The scene is in the address (`web/#ravine`).
+Served from localhost, a saved shader is reloaded within a second, with
+compile errors in red. The scenes are listed in `web/scenes.json`, with
+`"script": true` for one that has a `web.js`. The Qt Quick 3D scenes
+(ribbons, cables) aren't on the web yet.
+
 ### Login screen (greetd)
 
 `Greeter.qml` is a full login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/):
@@ -147,6 +170,7 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 tides            the command (symlink it into your PATH)
 play.py          plays the scenes without Quickshell (Windows, macOS)
 Player.qml       play.py's window
+web/             the 2D scenes in a browser (WebGL 2)
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 Saver.qml        the screensaver: fade to black, scene, wake on input
@@ -155,6 +179,7 @@ scenes/<name>/
   scene.frag     the shader
   Scene.qml      a ShaderEffect: the shared uniforms, the scene's own
                  uniforms, and roll() for its random values
+  web.js         the same for the web page, if the scene needs more than a seed
 template/        copied by `tides new`
 plasma/main.qml  Plasma wallpaper wrapper used by `tides plasma`
 ```
