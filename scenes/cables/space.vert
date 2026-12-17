@@ -8,7 +8,7 @@
 VARYING vec3 vPos;      // model space
 VARYING vec3 vWorld;
 VARYING vec3 vNormal;
-VARYING vec3 vPart;     // x: which part (as UV1.x); blocks: y its shade; pipes: y its shade, z how far along; rims: y round (radians), z the radius
+VARYING vec3 vPart;     // x: which part (as UV1.x); blocks: y its shade; pipes: y its shade, z how far along (and vShape: x round, y radius, z tone); rims: y round (radians), z the radius
 VARYING vec4 vShape;    // what's built by an opening (parts 5, 6): boxes: across a side and up it (or x, z on its roof), 1 on its roof;
                         // lathes: round (radians), up, how far up its profile (0..1); w: its kind + 100 * which opening
 
@@ -345,10 +345,13 @@ void MAIN()
             vec3 P = routePoint(o, o2, ang, H, side, u, U);
             vec3 Hd = routePoint(o, o2, ang, H, side, u + 0.002, Ue) - routePoint(o, o2, ang, H, side, u - 0.002, Ue);
             if (back) Hd = -Hd;
-            Hd -= dot(Hd, U) * U;
-            vec3 toward = (o2 - U * dot(o2, U)) * (back ? -1.0 : 1.0);
-            vec3 Fw = dot(Hd, Hd) > 1e-8 ? normalize(Hd) : normalize(toward + 1e-4 * e);
-            vec3 Sd = cross(U, Fw);
+            // Pitched as it goes: nose up climbing out of the opening, over
+            // level, nose down into the other. Its side is square to the
+            // route throughout, so it turns smoothly through straight up.
+            vec3 Sd = normalize(cross(o, o2) + 1e-4 * east) * (back ? -1.0 : 1.0);
+            vec3 toward = cross(Sd, U);
+            vec3 Fw = dot(Hd, Hd) > 1e-8 ? normalize(Hd - dot(Hd, Sd) * Sd) : toward;
+            U = cross(Fw, Sd);
             vec2 c;
             vec3 hw;
             carBox(kind, b, c, hw);
@@ -473,6 +476,7 @@ void MAIN()
             n = cos(VERTEX.z) * A + sin(VERTEX.z) * B;
             p = C + n * r;
             vPart.y = mix(0.2, 0.95, rnd.z);
+            vShape = vec4(VERTEX.z, r, rnd.y, 0.0);
             vPart.z = (VERTEX.x < 0.35 ? VERTEX.x / 0.35 * (start - 2.3)
                                        : mix(start - 2.3, start + deep + 1.6, (VERTEX.x - 0.35) / 0.65)) + rnd.x * 9.0;
         } else if (UV1.x < 2.5) {

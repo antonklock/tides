@@ -79,6 +79,61 @@ vec3 volumetricFog(vec3 col, vec3 dir, float dist)
     return (col * T + S) * rest + light * (1.0 - rest);
 }
 
+// The pipes' palette, as pipes.frag's.
+const vec3 OXBLOOD   = vec3(0.30, 0.050, 0.030);
+const vec3 DEEP_RUST = vec3(0.46, 0.090, 0.035);
+const vec3 SOOT  = vec3(0.085, 0.055, 0.040);
+
+// The same noise, with its slope: xyz the gradient, w the value (as pipes.frag's).
+vec4 noiseSlope(vec3 p)
+{
+    vec3 i = floor(p), f = p - i;
+    vec3 u = f * f * (3.0 - 2.0 * f), du = 6.0 * f * (1.0 - f);
+    float a = hash3(i), b = hash3(i + vec3(1, 0, 0));
+    float c = hash3(i + vec3(0, 1, 0)), d = hash3(i + vec3(1, 1, 0));
+    float e = hash3(i + vec3(0, 0, 1)), g = hash3(i + vec3(1, 0, 1));
+    float h = hash3(i + vec3(0, 1, 1)), k = hash3(i + vec3(1, 1, 1));
+    vec4 x = mix(vec4(a, c, e, h), vec4(b, d, g, k), u.x);
+    vec2 y = mix(x.xz, x.yw, u.y);
+    vec4 dx = vec4(b - a, d - c, g - e, k - h);
+    vec2 dxy = mix(dx.xz, dx.yw, u.y);
+    return vec4(du.x * mix(dxy.x, dxy.y, u.z),
+                du.y * mix(x.y - x.x, x.w - x.z, u.z),
+                du.z * (y.y - y.x),
+                mix(y.x, y.y, u.z));
+}
+
+// A pipe's colour at an opening, as inside (pipes.frag's grime): between
+// oxblood and rust, caked with soot in patches (more on its underside, and
+// in streaks along it), its surface pitted (tilting N), the bolts round its
+// flanges catching the light. Each size of detail fades out as it closes
+// to a pixel. Scaled so plain rust is about 1 in red.
+vec3 pipeGrime(inout vec3 N, float px)
+{
+    vec3 p = vPos;
+    float a = vShape.x, r = vShape.y;
+    vec4 big = noiseSlope(p * 7.0), mid = vec4(0.0, 0.0, 0.0, 0.5), fine = mid;
+    float midK = 1.0 - smoothstep(0.008, 0.02, px), fineK = 1.0 - smoothstep(0.002, 0.006, px);
+    if (midK > 0.0) mid = mix(mid, noiseSlope(p * 31.0 + 5.3), midK);
+    if (fineK > 0.0) fine = mix(fine, noiseSlope(p * 110.0 + 9.1), fineK);
+    float low = 0.5 - 0.5 * dot(N, normalize(vPos));                 // 1 underneath
+    float blot = fogNoise(p * 2.3 + 17.0);                          // big patches, to show from a way off
+    float caked = smoothstep(0.4, 0.62, 0.35 * blot + 0.35 * big.w + 0.2 * mid.w + 0.1 * fine.w + 0.35 * (low - 0.4));
+    float streak = fogNoise(vec3(cos(a) * r * 90.0, sin(a) * r * 90.0, vPart.z * 1.3 + 4.0));
+    caked = max(caked, smoothstep(0.6, 0.78, streak) * (1.0 - smoothstep(0.01, 0.03, px)));
+    vec3 g = (0.22 * big.xyz + 0.30 * mid.xyz + 0.28 * fine.xyz) * 2.6 * mix(0.6, 1.0, caked);
+    g -= N * dot(N, g);
+    N = normalize(N - g);
+    float rust = clamp(0.6 * fract(vShape.z * 7.3) + 1.2 * (big.w - 0.5) + 0.6 * (mid.w - 0.5), 0.0, 1.0);
+    vec3 paint = mix(mix(OXBLOOD, DEEP_RUST * 1.25, rust), SOOT * 0.6, 0.95 * caked) * (0.75 + 0.5 * fine.w);
+    // Bolts round each flange (see the lengths in MAIN), more on a wider pipe.
+    float by = (0.5 - abs(fract(vPart.z / 0.62) - 0.5)) * 0.62, n = floor(r * 160.0) + 6.0;
+    vec2 bq = vec2((fract(a / 6.2831853 * n) - 0.5) * 6.2831853 * r / n, by - 0.024);
+    float bolt = (1.0 - smoothstep(0.0035, 0.006, length(bq))) * (1.0 - smoothstep(0.003, 0.009, px));
+    paint = mix(paint, vec3(0.36, 0.2, 0.15), bolt);
+    return paint / 0.24;
+}
+
 // One star at most in each cell of a grid on a cube round the ship, N cells
 // to a side. px: the angle of a pixel.
 vec3 stars(vec3 dir, float N, float share, float most, float px)
@@ -265,6 +320,7 @@ void MAIN()
         if (pipe) under = exp(6.0 * min(length(vPos) - planetRadius, 0.0));
         else if (rim) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
         float px = length(fwidth(vPos));
+        vec3 paint = pipe ? pipeGrime(N, px) : vec3(1.0);
         for (int i = 0; i < 12; i++) {
             vec4 m = mouths[i];
             if (m.w < -0.5) continue;
@@ -325,7 +381,16 @@ void MAIN()
             }
             shade *= under * (0.55 + 0.9 * fogNoise(vPos * 3.1) * fogNoise(vPos * 13.0 + 7.0) * 2.0);
             col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * (0.05 + max(dot(N, normalize(L)), 0.0))
-                 * (pipe ? vec3(1.0, 0.36, 0.22) : built ? bodyOf(m.w) : vec3(1.0));     // the pipes deep rust, as inside
+                 * (pipe ? paint : built ? bodyOf(m.w) : vec3(1.0));     // the pipes deep rust, as inside
+            if (pipe) {
+                // And a dark red sheen on their edges, toward the light.
+                // And a glint off the clean metal, which shows its relief.
+                vec3 Ln = normalize(L);
+                float fres = pow(1.0 - abs(dot(N, dir)), 5.0);
+                float glint = pow(max(dot(reflect(dir, N), Ln), 0.0), 20.0);
+                col += tintOf(m.w) * mouthLight * fall * under * max(dot(N, Ln), 0.0) * vec3(1.0, 0.56, 0.43)
+                     * (0.08 * fres + 0.35 * glint * clamp(paint.r, 0.0, 1.0));
+            }
             if (rim && off < 1.75 && piped) {
                 // Lamps round its rim.
                 float lamp = step(abs(fract(vPart.y / 6.2831853 * 24.0) - 0.5), 0.07) * step(abs(vPart.z - 1.17), max(0.035, 0.5 * px));
