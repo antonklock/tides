@@ -145,6 +145,12 @@ vec3 builtLights(float kind, vec4 sh, vec3 N, vec3 o, vec3 tint, float px, float
     } else if ((kind > 10.5 && kind < 11.5) || (kind > 1.5 && kind < 2.5)) {
         // Substations, plant: a lamp or two.
         col += (kind > 10.5 ? tint : warm) * 1.4 * step(length(sh.xy - vec2(0.0, 0.08)), dot_);
+    } else if (kind > 30.5 && kind < 31.5) {
+        // The ring the power line's cables come into: a groove of their
+        // light round its top, and where they join it, their terminals.
+        float a = mod(sh.x - 2.0 / SECTORS * 6.2831853 + 3.14159265, 6.2831853) - 3.14159265;
+        col += tint * 0.5 * step(abs(sh.y - 1.5707963), 0.22);
+        col += tint * 2.5 * step(abs(a), 0.2) * step(abs(sh.y - 1.5707963), 0.9);
     } else if (kind > 16.5 && kind < 17.5) {
         // A power line tower's spike: a red light blinking at its tip.
         col += red * (0.4 + 7.0 * blink) * step(0.92, sh.z) + tint * 0.05 * (1.0 - sh.z);
@@ -233,6 +239,7 @@ void MAIN()
     vec4 mouths[12] = vec4[12](mouth0, mouth1, mouth2, mouth3, mouth4, mouth5,
                                mouth6, mouth7, mouth8, mouth9, mouth10, mouth11);
     vec3 col = vec3(0.0), hot = vec3(0.0);      // hot: lights that may go past white
+    float sink = 1.0;                           // down an opening: black, haze and fog and all
     if (isSky > 0.5) {
         float px = length(fwidth(dir)) * 0.7071;
         // More of them in some parts than in others.
@@ -250,6 +257,9 @@ void MAIN()
         bool pipe = vPart.x > 3.5 && vPart.x < 4.5;
         bool rim = vPart.x > 2.5 && vPart.x < 3.5;
         bool cable = vPart.x > 6.5 && vPart.x < 7.5;
+        // What goes down into an opening (its pipes, its rim and ducts)
+        // goes black as it sinks below the ground.
+        if ((vPart.x > 1.5 && vPart.x < 4.5)) sink = smoothstep(-0.45, 0.12, length(vPos) - planetRadius);
         bool built = vPart.x > 4.5 && !cable;
         if (pipe) under = exp(6.0 * min(length(vPos) - planetRadius, 0.0));
         else if (rim) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
@@ -326,7 +336,9 @@ void MAIN()
             // running out along it, bright past white.
             float c = vShape.x, k = floor(vShape.w / 100.0 + 0.001);
             vec3 tint = mix(vec3(0.149, 0.733, 0.851), vec3(0.161, 0.827, 0.596), fract(sin((c + 7.0 + k) * 12.9898) * 43758.5453));
-            float ph = fract((vPart.z - fogTime * 7.0) / 12.0 + fract(c * 0.381966 + k * 0.17));
+            // (Out of the opening the ship leaves by, into the one it goes in by.)
+            float way = k > 0.5 && k < 1.5 ? -1.0 : 1.0;
+            float ph = fract((way * vPart.z - fogTime * 7.0) / 12.0 + fract(c * 0.381966 + k * 0.17));
             float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
             float ndv = abs(dot(N, dir));
             hot = tint * (0.3 + 0.7 * ndv) * (0.5 + 6.0 * pulse);
@@ -357,6 +369,6 @@ void MAIN()
         col += tintOf(m.w) * mouthLight * 0.015 * lit / (dot(q, q) - max(mid, 0.0) * mid + 0.8) * smoothstep(0.0, 3.0, up);
     }
 
-    col = volumetricFog(col + hot, dir, dist);
+    col = volumetricFog(col + hot, dir, dist) * sink;
     FRAGCOLOR = vec4(pow(clamp(col * intro, 0.0, dot(hot, hot) > 0.0 ? 64.0 : 1.0), vec3(1.0 / 2.2)), 1.0);
 }
