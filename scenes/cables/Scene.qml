@@ -1597,6 +1597,12 @@ Item {
                         quads(first, 90, 4);
                     }
                     for (let n = 0; n < 33; n++) box(m, n, 8);
+                    {
+                        const first = pos.length;      // and the ring they come into, on its rim
+                        for (let r = 0; r <= 64; r++)
+                            for (let j = 0; j <= 8; j++) put(r / 64, 0, j / 8 * 2 * Math.PI, 0, 1, 0, m, 0, 9);
+                        quads(first, 64, 8);
+                    }
                 }
                 positions = pos;
                 normals = nrm;
