@@ -616,7 +616,7 @@ const float CROSS = 1.6;           // a junction's crossing, either side of its 
 const float OUT_FAR = 4.0;         // how far out of an opening a car is followed
 const float LANDERS = 4.0;
 const float HOP = 12.0;            // a hopper's round: parked, up, across, down (192 / HOP of them)
-const float CAR_SCALE = 1.25;
+const float CAR_SCALE = 0.3;
 
 float laneAngle(float k) { return (k + 0.5) * 1.0471976 + 0.25; }
 float lanePhase(float k) { return fract(k * 0.618034 + 0.13) * LANE_GAP; }
