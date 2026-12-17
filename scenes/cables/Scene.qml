@@ -1111,14 +1111,14 @@ Item {
                 const big = scene.liningLayers[0], mid = scene.liningLayers[1];
                 for (let j = 0; j < big.cellsAlong; j++) {
                     for (let i = 0; i < big.cellsRound; i++) {
-                        for (let n = 0; n < 9; n++) tubeAt(13, n, 0, j, i, 4, 12);
-                        for (let n = 0; n < 3; n++) tubeAt(14, n, 0, j, i, 4, 17);
+                        for (let n = 0; n < 6; n++) tubeAt(13, n, 0, j, i, 4, 12);
+                        for (let n = 0; n < 2; n++) tubeAt(14, n, 0, j, i, 4, 17);
                     }
                 }
                 for (let j = 0; j < mid.cellsAlong; j++)
                     for (let i = 0; i < mid.cellsRound; i++)
                         for (let on = 0; on < mid.pipes; on++)
-                            for (let n = 0; n < 6; n++) tubeAt(15, n, on, j, i, 4, 17);
+                            for (let n = 0; n < 4; n++) tubeAt(15, n, on, j, i, 4, 17);
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
