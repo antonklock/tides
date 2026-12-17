@@ -141,6 +141,7 @@ void builtLathe(float b, float j, vec4 h, out vec2 at, out float kind, out vec4 
 // between sectors 1 and 2.
 const float LINE_TOWERS = 8.0;
 const float LINE_GAP = 0.26;         // between its cables, on the towers
+const float RING_R = 1.12, RING_H = 0.315;   // the ring on the rim they come into (part 9)
 bool hasLine(float biome) { return biome > 0.5 && biome < 2.5; }
 float towerD(float i) { return 2.3 + 3.0 * i + 0.4 * i * i; }     // how far out tower i is
 float towerH(float i) { return 1.05 + 0.08 * i; }                   // and its arm's height
@@ -162,11 +163,11 @@ vec3 linePoint(float t, float c)
         // tower into the terminal.
         bool first = i < 0.5;
         float dl = towerD(LINE_TOWERS - 1.0), hl = towerH(LINE_TOWERS - 1.0) - 0.06;
-        vec2 P0 = first ? vec2(0.45, -1.3) : vec2(dl, hl);
-        vec2 C = first ? vec2(0.5, 1.25) : vec2(dl + 1.3, hl);
+        vec2 P0 = first ? vec2(RING_R, RING_H + 0.05) : vec2(dl, hl);
+        vec2 C = first ? vec2(RING_R + 0.35, 1.05) : vec2(dl + 1.3, hl);
         vec2 P1 = first ? vec2(towerD(0.0), towerH(0.0) - 0.04) : vec2(lineEnd(), 0.25);
         vec2 B = (1.0 - u) * (1.0 - u) * P0 + 2.0 * u * (1.0 - u) * C + u * u * P1;
-        return vec3(B, (c - 1.0) * (first ? mix(0.12, LINE_GAP, u) : mix(LINE_GAP, 0.12, u)));
+        return vec3(B, (c - 1.0) * (first ? mix(0.1, LINE_GAP, u) : mix(LINE_GAP, 0.12, u)));
     }
     float da = towerD(i - 1.0), db = towerD(i);
     float sag = 0.04 * (db - da);
@@ -287,7 +288,15 @@ void MAIN()
             gone = gone || !hasLine(m.w);
             vec3 X, Z;
             lineFrame(o, e, f, X, Z);
-            if (UV1.x < 7.5) {
+            if (UV1.x > 8.5) {
+                // The ring: VERTEX how far round (0..1), and round its tube.
+                float a = VERTEX.x * 6.2831853;
+                vec3 Xa = cos(a) * e + sin(a) * f;
+                n = cos(VERTEX.z) * Xa + sin(VERTEX.z) * o;
+                p = o * (planetRadius + RING_H) + Xa * RING_R + n * 0.055;
+                vShape = vec4(a, VERTEX.z, 0.0, 31.0 + 100.0 * UV0.x);
+                vPart.y = 0.8;
+            } else if (UV1.x < 7.5) {
                 float c = UV0.y;
                 vec3 q = linePoint(VERTEX.x, c);
                 vec3 C = onLine(q, o, X, Z);
@@ -297,7 +306,7 @@ void MAIN()
                 n = cos(VERTEX.z) * A + sin(VERTEX.z) * B;
                 p = C + n * 0.018;
                 float span = floor(VERTEX.x * (LINE_TOWERS + 1.0));
-                vPart.yz = vec2(0.3, span < 0.5 ? VERTEX.x * (LINE_TOWERS + 1.0) * 3.0 : q.x + 0.4);
+                vPart.yz = vec2(0.3, span < 0.5 ? VERTEX.x * (LINE_TOWERS + 1.0) * 1.6 : q.x - 0.7);
                 vShape = vec4(c, 0.0, 0.0, 30.0 + 100.0 * UV0.x);
             } else {
                 float i = floor(UV0.y / 4.0), piece = mod(UV0.y, 4.0);
