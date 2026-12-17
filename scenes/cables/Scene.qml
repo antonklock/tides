@@ -1025,8 +1025,8 @@ Item {
         // corners (VERTEX: corner, face). See pipes.vert.
         readonly property var liningLayers: [
             { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
-            { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
-            { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 }
+            { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 12, fineRings: 21, pipes: 2 },
+            { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 6, fineRings: 9, pipes: 2 }
         ]
         readonly property int liningRings: 8
         readonly property int cityAlong: 8         // the city: lots per block, along
@@ -1111,14 +1111,14 @@ Item {
                 const big = scene.liningLayers[0], mid = scene.liningLayers[1];
                 for (let j = 0; j < big.cellsAlong; j++) {
                     for (let i = 0; i < big.cellsRound; i++) {
-                        for (let n = 0; n < 9; n++) tubeAt(13, n, 0, j, i, 6, 18);
-                        for (let n = 0; n < 3; n++) tubeAt(14, n, 0, j, i, 5, 25);
+                        for (let n = 0; n < 9; n++) tubeAt(13, n, 0, j, i, 4, 12);
+                        for (let n = 0; n < 3; n++) tubeAt(14, n, 0, j, i, 4, 17);
                     }
                 }
                 for (let j = 0; j < mid.cellsAlong; j++)
                     for (let i = 0; i < mid.cellsRound; i++)
                         for (let on = 0; on < mid.pipes; on++)
-                            for (let n = 0; n < 6; n++) tubeAt(15, n, on, j, i, 5, 25);
+                            for (let n = 0; n < 6; n++) tubeAt(15, n, on, j, i, 4, 17);
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;

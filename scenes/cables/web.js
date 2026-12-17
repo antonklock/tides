@@ -27,6 +27,12 @@ const PROFILE = new URLSearchParams(location.search).get("profile");
 // ?skip=wallFittingsRow,liningSmall: leave those meshes out (by their names in render()),
 // to see what they add.
 const SKIP = new Set((new URLSearchParams(location.search).get("skip") || "").split(",").filter(Boolean));
+// ?quality=low (the default on phones): no fine lining or riders by the
+// ship, the coarse lining all the way, and the canvas at no more than 1.5x.
+// ?quality=full to see it all on a phone.
+const QUALITY = new URLSearchParams(location.search).get("quality")
+    || (matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600 ? "low" : "full");
+const LOW = QUALITY === "low";
 
 // ------------------------------------------------------------ the tweaks
 // Root's, as in Scene.qml. The View3D's are in create(), with its code.
@@ -39,8 +45,8 @@ const drop = Math.min(cockpitDrop, (cockpitZoom - 1) / 2 - 0.05);
 const along = 192, around = 64;
 const liningLayers = [
     { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
-    { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
-    { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 },
+    { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 12, fineRings: 21, pipes: 2 },
+    { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 6, fineRings: 9, pipes: 2 },
 ];
 const liningRings = 8, cityAlong = 8, cityRound = 18, blocksPerPipe = 10;
 const collarBuildings = 28, collarArcs = 12, collarFeeders = 8;
@@ -220,13 +226,13 @@ function ridersMesh() {
     const big = liningLayers[0], mid = liningLayers[1];
     for (let j = 0; j < big.cellsAlong; j++)
         for (let i = 0; i < big.cellsRound; i++) {
-            for (let n = 0; n < 9; n++) tubeAt(m, 13, [13, n, 0], [j, i], 6, 18);
-            for (let n = 0; n < 3; n++) tubeAt(m, 14, [14, n, 0], [j, i], 5, 25);
+            for (let n = 0; n < 9; n++) tubeAt(m, 13, [13, n, 0], [j, i], 4, 12);
+            for (let n = 0; n < 3; n++) tubeAt(m, 14, [14, n, 0], [j, i], 4, 17);
         }
     for (let j = 0; j < mid.cellsAlong; j++)
         for (let i = 0; i < mid.cellsRound; i++)
             for (let on = 0; on < mid.pipes; on++)
-                for (let n = 0; n < 6; n++) tubeAt(m, 15, [15, n, on], [j, i], 5, 25);
+                for (let n = 0; n < 6; n++) tubeAt(m, 15, [15, n, on], [j, i], 4, 17);
     return m;
 }
 
@@ -1583,7 +1589,7 @@ export default function create(ctx) {
             const nearFirst = Math.max(0, Math.floor((shipIn - 0.6 + blockShift) / lotLength));
             const inView = shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1);
             const near = inView && shipIn > -14;
-            const fineFirst = inView && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
+            const fineFirst = inView && !LOW && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
             // Its blocks drawn: those from a little behind the ship to
             // past what pipes.vert draws.
             const firstBlock = Math.floor(t.sOffset / blockLength);
@@ -1609,7 +1615,7 @@ export default function create(ctx) {
         for (const h of hubs.slice(0, hubSlots)) {
             const near = shipAt > h.at - 15 && shipAt < h.at + 4;
             const inView = shipAt > h.at - 34 && shipAt < h.at + 4;
-            const where = { nearFirst: 0, fineFirst: inView && shipAt > h.at - 8.5 ? 0 : -100, blockFirst: 0 };
+            const where = { nearFirst: 0, fineFirst: inView && !LOW && shipAt > h.at - 8.5 ? 0 : -100, blockFirst: 0 };
             const city = h.biome.city;
             const at = local(h.pos), uw = hubValues(h, true, where), up = hubValues(h, false, where);
             draw("wall", uw, grid, at);
@@ -1679,6 +1685,7 @@ export default function create(ctx) {
     return {
         values,
         ready,
+        maxDpr: LOW ? 1.5 : 2,
         roll() {
             roll();
             values.seed = seed;
