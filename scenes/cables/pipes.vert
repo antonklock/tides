@@ -540,6 +540,10 @@ float pieceFrame(Piece p, float s0, float u, out vec3 C, out vec3 T, out vec3 si
 
 // ---- The small pipes riding on the lining's bigger ones.
 
+// Pipes to a bundle, and hoops to a big pipe's cell (as in the riders mesh).
+const float BUNDLE = 2.0;
+const float HOOPS = 2.0;
+
 // A bundle's place round its big pipe where it enters cell j, and whether
 // it's there at all in cell j.
 float bundleAngle(float j, float key, float bundle)
@@ -549,8 +553,8 @@ float bundleAngle(float j, float key, float bundle)
 bool bundleIn(float j, float key) { return hash3(vec3(j, key, 302.0)) < 0.74; }
 
 // A rider's centre at u along its carrier, and the way out from the carrier.
-// Kind 13: in a bundle (three bundles of three) along a big pipe, going on
-// from cell to cell, with jogs; 15: two bundles of three along a middle
+// Kind 13: in a bundle (three bundles of BUNDLE) along a big pipe, going on
+// from cell to cell, with jogs; 15: two bundles of BUNDLE along a middle
 // pipe, diving into it at both ends.
 vec3 riderAt(float kind, float n, Piece p, float s0, float u, float j, float i, float rho, out vec3 outw, out float s, out float h)
 {
@@ -558,7 +562,7 @@ vec3 riderAt(float kind, float n, Piece p, float s0, float u, float j, float i, 
     float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
     float ang, deep;
     if (kind < 14.0) {
-        float bundle = floor(n / 3.0), member = mod(n, 3.0) - 1.0, key = i * 7.0 + bundle;
+        float bundle = floor(n / BUNDLE), member = mod(n, BUNDLE) - 0.5 * (BUNDLE - 1.0), key = i * 7.0 + bundle;
         const float COUNT = 92.0;            // big pipes' cells in WRAP
         float at = mix(0.3, 0.7, hash3(vec3(j, key, 304.0)));
         ang = mix(bundleAngle(j, key, bundle), bundleAngle(mod(j + 1.0, COUNT), key, bundle), smoothstep(at - 0.12, at + 0.12, u))
@@ -566,9 +570,9 @@ vec3 riderAt(float kind, float n, Piece p, float s0, float u, float j, float i, 
         deep = (bundleIn(mod(j + COUNT - 1.0, COUNT), key) ? 0.0 : 1.0 - smoothstep(0.0, 0.07, u))
              + (bundleIn(mod(j + 1.0, COUNT), key) ? 0.0 : smoothstep(0.93, 1.0, u));
     } else {
-        float bundle = floor(n / 3.0);
+        float bundle = floor(n / BUNDLE);
         float a0 = hash3(vec3(j, i, 311.0 + p.tone + bundle)), a1 = hash3(vec3(j, i, 314.0 + p.tone + bundle));
-        ang = 0.45 + 1.35 * bundle + 0.85 * mix(a0, a1, smoothstep(0.3, 0.7, u)) + (mod(n, 3.0) - 1.0) * 2.3 * rho / r;
+        ang = 0.45 + 1.35 * bundle + 0.85 * mix(a0, a1, smoothstep(0.3, 0.7, u)) + (mod(n, BUNDLE) - 0.5 * (BUNDLE - 1.0)) * 2.3 * rho / r;
         deep = 1.0 - smoothstep(0.03, 0.12, u) + smoothstep(0.88, 0.97, u);
     }
     outw = cos(ang) * side + sin(ang) * up;
@@ -613,9 +617,9 @@ void MAIN()
         vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
         POSITION = vec4(0.0, 0.0, 0.0, 1.0);
 
-        bool there = layer < 13.5 ? bundleIn(j, i * 7.0 + floor(slot / 3.0))
+        bool there = layer < 13.5 ? bundleIn(j, i * 7.0 + floor(slot / BUNDLE))
                    : layer < 14.5 ? hash3(vec3(j, i, 320.0 + slot)) < 0.7
-                   : hash3(vec3(j, i, 330.0 + p.tone + floor(slot / 3.0))) < 0.75;
+                   : hash3(vec3(j, i, 330.0 + p.tone + floor(slot / BUNDLE))) < 0.75;
         if (!there || sMid < -1.0 || sMid > wallLen + 1.0 || (hub && roundScale(sMid) < 0.5)) return;
         vec3 Tc, Rc, Oc;
         vec3 at = surface(clamp(sMid, 0.0, wallLen), p.middle.y / wallR, 0.0, Tc, Rc, Oc);
@@ -626,7 +630,7 @@ void MAIN()
         vec3 C, outw, way;
         float s, h, rho;
         if (layer > 13.5 && layer < 14.5) {
-            float u = (slot + mix(0.2, 0.8, hash3(vec3(j, i, 323.0 + slot)))) / 3.0;
+            float u = (slot + mix(0.2, 0.8, hash3(vec3(j, i, 323.0 + slot)))) / HOOPS;
             vec3 T, side, up;
             float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
             float ang = ring * 6.2831853;
@@ -636,8 +640,8 @@ void MAIN()
             C += (r + 0.014 * grow) * outw;
             h += r * sin(ang);
         } else {
-            rho = grow * (onMid ? mix(0.0045, 0.0085, hash3(vec3(j, i, 340.0 + p.tone + floor(slot / 3.0))))
-                                : mix(0.006, 0.0135, hash3(vec3(i, floor(slot / 3.0), 341.0))));
+            rho = grow * (onMid ? mix(0.0045, 0.0085, hash3(vec3(j, i, 340.0 + p.tone + floor(slot / BUNDLE))))
+                                : mix(0.006, 0.0135, hash3(vec3(i, floor(slot / BUNDLE), 341.0))));
             float u = ringAt(p, ring);
             vec3 o2;
             float s2, h2;
@@ -651,7 +655,7 @@ void MAIN()
         vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
         vNormal = n;
         vS = s;
-        vTone = mix(0.5, 1.0, hash3(vec3(j, i, 350.0 + layer + floor(slot / 3.0))));
+        vTone = mix(0.5, 1.0, hash3(vec3(j, i, 350.0 + layer + floor(slot / BUNDLE))));
         vHeight = h;
         vPanel = vec4(ring * p.cell.x, phi * rho, rho, 0.0);
         POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);

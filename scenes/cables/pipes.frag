@@ -36,8 +36,14 @@ const vec3 PIPE_SHEEN = vec3(0.62, 0.58, 0.52);
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
 // brighter where they face the light. A little fill keeps the rest from
 // going quite black: mostly it's black and highlights. base: the surface's colour; ao: how shut in it is.
+// What shade() last lit, for the pulses' light (pulseLight), added after
+// the dark near the ship.
+vec3 litBase = vec3(0.0);
+vec3 litN = vec3(0.0, 0.0, 1.0);
 vec3 shadeIn(vec3 base, vec3 sheen, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
+    litBase = base * ao;
+    litN = N;
     vec3 L = normalize(CAMERA_DIRECTION);
     float nl = dot(N, L);
     float key = max(nl, 0.0);
@@ -51,6 +57,9 @@ vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
     return shadeIn(base, SHEEN, N, V, dist, ao, rimK);
 }
 const float PULSE_SPACING = 8.0;                 // divides Scene.qml's wrapLength
+// How bright a pulse gets at its head, over white: the layer keeps light
+// past white (half floats), and effect.frag burns it out and spreads it.
+const float PULSE_PEAK = 12.0;
 
 bool inArm(vec3 q, vec4 arm)
 {
@@ -316,6 +325,31 @@ float hash11(float x)
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
 }
 
+// The pulses' own light on what's round them: the heads nearest the ship
+// (Scene.qml's pulseLights), a column each of pulsesA and pulsesB: where,
+// and in w which cable plus how strong (0: none). Lit from close by, it
+// falls off fast, wrapping a little round what faces away.
+const float PULSE_LIGHT = 40.0;     // how bright, on a surface's own colour
+const float PULSE_POOL = 0.5;       // how far it reaches before falling away (units)
+float pulseOffset(float c) { return fract(c * 0.381966 + 0.2); }
+vec3 pulseLight(vec3 P, vec3 N)
+{
+    vec3 sum = vec3(0.0);
+    if (pulsesA[0].w <= 0.0) return sum;       // nearest first: none at all
+    for (int i = 0; i < 8; i++) {
+        vec4 L = i < 4 ? pulsesA[i] : pulsesB[i - 4];
+        float k = fract(L.w);
+        if (k <= 0.0) break;
+        vec3 d = L.xyz - P;
+        float r2 = dot(d, d);
+        float nl = 0.25 + 0.75 * max(dot(N, d) * inversesqrt(r2 + 1e-6), 0.0);
+        float q = 1.0 / (1.0 + r2 / (PULSE_POOL * PULSE_POOL));
+        float fall = q * q * (1.0 - smoothstep(2.5, 3.5, sqrt(r2)));
+        sum += mix(BLUE, GREEN, hash11(floor(L.w) + 7.0)) * k * nl * fall;
+    }
+    return sum * PULSE_LIGHT;
+}
+
 void MAIN()
 {
     if (isHub > 0.5) {
@@ -406,7 +440,7 @@ void MAIN()
                 vec2 fw = fwidth(g);
                 float w = litWindow(g, vBox.y * 517.0, 0.2, r) * (1.0 - smoothstep(0.35, 0.9, max(fw.x, fw.y)));
                 glow = mix(warm, cool, step(0.5, vBox.y)) * w;
-                bright = glow * step(fract(r * 91.7), 0.06) * 1.5;
+                bright = glow * step(fract(r * 91.7), 0.06) * 3.0;
             } else if (!roof && n > 9.5 && n < 33.5 && vBox.y < 0.14) {
                 // Now and then a lamp on a piece of plant.
                 float size = max(0.0011, 0.7 * dot_);
@@ -431,15 +465,15 @@ void MAIN()
             float ph = fract(flow * 11.0 / 96.0 + id);
             float blink = smoothstep(0.0, 0.04, ph) * smoothstep(0.3, 0.12, ph);
             vec3 red = vec3(1.0, 0.16, 0.06);
-            bright = n > 10.5 ? red * 0.8
-                   : kind < 0.6 ? red * (0.45 + 3.0 * blink)
-                   : (kind < 0.85 ? vec3(0.85, 0.94, 1.0) : mix(cool, vec3(1.0), 0.3)) * 1.3;
+            bright = n > 10.5 ? red * 1.2
+                   : kind < 0.6 ? red * (0.45 + 8.0 * blink)
+                   : (kind < 0.85 ? vec3(0.85, 0.94, 1.0) : mix(cool, vec3(1.0), 0.3)) * 3.0;
         }
     } else if (vLayer > 8.5) {
         // A transfer station (pipes.vert): its cable's colour and pulses.
         float sub = floor(vKind.x + 0.5), n = vKind.y, c = vBox.y;
         vec3 tint = mix(BLUE, GREEN, hash11(c + 7.0));
-        float ph = fract((vFlowS - flow) / PULSE_SPACING + hash11(c));
+        float ph = fract((vFlowS - flow) / PULSE_SPACING + pulseOffset(c));
         float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
         vec3 metal = mix(0.004, 0.015, vTone) * BODY;
         float ao = mix(0.25, 1.0, smoothstep(0.15, 0.45, vHeight));
@@ -454,14 +488,15 @@ void MAIN()
                 // A mast: a light blinking at its tip.
                 float bp = fract(flow * 11.0 / 96.0 + vBox.z);
                 float blink = smoothstep(0.0, 0.04, bp) * smoothstep(0.22, 0.1, bp);
-                bright = vec3(1.0, 0.22, 0.1) * (0.1 + 2.0 * blink) * smoothstep(vBox.x - 0.0028, vBox.x - 0.002, vFace.y);
+                bright = vec3(1.0, 0.22, 0.1) * (0.1 + 6.0 * blink) * smoothstep(vBox.x - 0.0028, vBox.x - 0.002, vFace.y);
             } else if (n < 0.5 && vFace.z > 1.5) {
                 // The terminal's ends: the cable's intake, a ring of light
                 // round it, flaring as a pulse arrives.
                 float r = length(vec2(vFace.x, vFace.y - 0.36));
                 float ring = smoothstep(0.034, 0.03, r) * smoothstep(0.016, 0.02, r);
                 float core = smoothstep(0.018, 0.012, r);
-                glow = tint * (ring * (0.5 + 2.5 * pulse) + core * 1.2);
+                glow = tint * (ring * 0.7 + core * 2.0);
+                bright = tint * (ring + 0.5 * core) * 0.5 * PULSE_PEAK * pulse;
             } else if (n < 0.5 && vFace.z < 0.5) {
                 // Its sides: a row of status lights.
                 float cell = floor(vFace.x / 0.007);
@@ -494,11 +529,14 @@ void MAIN()
     } else if (vLayer > 2.5 && vLayer < 3.5) {
         // A light cable: which of the six it is, from where it is round.
         float id = floor(vTone * 6.0);
-        float ph = fract((vFlowS - flow) / PULSE_SPACING + hash11(id));
+        float ph = fract((vFlowS - flow) / PULSE_SPACING + pulseOffset(id));
         float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
         vec3 tint = mix(BLUE, GREEN, hash11(id + 7.0));
         col = vec3(0.0);
-        glow = tint * (0.3 + 0.7 * ndv) * (0.45 + 2.2 * pulse);
+        // The cable glows as the other lights do; its pulses stay bright
+        // however near (as bright does), to pop.
+        glow = tint * (0.3 + 0.7 * ndv) * 0.5;
+        bright = tint * (0.3 + 0.7 * ndv) * 0.5 * PULSE_PEAK * pulse;
     } else if (vLayer > 3.5) {
         // The city: dark metal, darker low down among the pipes. What
         // glows depends on what it is (pipes.vert's K_ kinds).
@@ -545,7 +583,7 @@ void MAIN()
             float ph = fract(flow * 11.0 / 96.0 + vBox.z);   // ~0.8 Hz, whole in the wrap
             float blink = smoothstep(0.0, 0.04, ph) * smoothstep(0.22, 0.1, ph);
             float tip = smoothstep(vBox.x - 0.0028, vBox.x - 0.002, vFace.y);
-            bright = vec3(1.0, 0.22, 0.1) * (0.1 + 2.0 * blink) * tip;
+            bright = vec3(1.0, 0.22, 0.1) * (0.1 + 6.0 * blink) * tip;
         } else if (lathe) {
             float k = vFace.x;
             if (kind == K_CHIMNEY && vFace.z > 0.5) {
@@ -561,10 +599,11 @@ void MAIN()
             } else if (kind == K_STATION && k > 4.5 && k < 7.5) {
                 // The harvester's dish flares as a pulse passes along its cable.
                 float id = vBox.y;
-                float ph = fract((vFlowS - flow) / PULSE_SPACING + hash11(id));
+                float ph = fract((vFlowS - flow) / PULSE_SPACING + pulseOffset(id));
                 float pulse = smoothstep(0.85, 1.0, ph) + smoothstep(0.08, 0.0, ph);
                 vec3 tint = mix(BLUE, GREEN, hash11(id + 7.0));
-                glow = tint * (0.1 + 2.0 * pulse);
+                glow = tint * 0.15;
+                bright = tint * 0.3 * PULSE_PEAK * pulse;
             } else if (kind == K_TANK && k > 3.5 && k < 4.5) {
                 glow = warm * 0.5 * step(fract(vPanel.x * 6.0), 0.15);
             }
@@ -576,10 +615,10 @@ void MAIN()
             float edge = step(hw.y - abs(p.y), 0.003) * step(abs(fract(p.x / 0.012) - 0.5), 0.15);
             float chase = pow(fract(p.x / 0.5 - flow * 0.08), 8.0);
             glow = vec3(0.8, 0.9, 1.0) * 0.25 * dash + cool * edge * 0.15;
-            bright = cool * edge * chase;
+            bright = cool * edge * chase * 4.0;
         } else if (kind == K_STATION && !roof) {
             // Its housings: a lit stripe.
-            glow = mix(BLUE, GREEN, hash11(vBox.y + 7.0)) * 0.5 * step(abs(vFace.y - 0.15), 0.002);
+            glow = mix(BLUE, GREEN, hash11(vBox.y + 7.0)) * 1.5 * step(abs(vFace.y - 0.15), 0.002);
         } else if (kind == K_BRIDGE && part < 0.5 && !roof) {
             // A bridge: a row of small lights along its sides.
             glow = warm * 0.6 * step(abs(fract(vFace.x / 0.01) - 0.5), 0.15) * step(abs(vPanel.y - 0.011), 0.0015);
@@ -604,7 +643,7 @@ void MAIN()
             glow = (tint0 * w0 * (1.0 - b) + tint1 * w1 * b) * there;
             // A few are left on full.
             bright = (tint0 * w0 * (1.0 - b) * step(fract(r0 * 91.7), 0.07)
-                    + tint1 * w1 * b * step(fract(r1 * 91.7), 0.07)) * there * 1.5;
+                    + tint1 * w1 * b * step(fract(r1 * 91.7), 0.07)) * there * 3.0;
         }
     } else {
         // Bands round it now and then, flanges on the big ones.
@@ -627,6 +666,8 @@ void MAIN()
     float lights = smoothstep(darkNear, darkFar, dist);
     col *= exp(-dist * fogDensity) * mix(nearSurfaces, 1.0, lights);
     glow *= exp(-dist * fogDensity * 0.7) * mix(nearLights, 1.0, lights);
+    // The pulses light what's round them, however near the ship.
+    col += litBase * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Here and there the city's own lights spill over its buildings, in
     // pools, so their detail shows against the black between.
     if (cityLight > 0.0 && spill.b > 0.0) {
@@ -640,5 +681,6 @@ void MAIN()
     // Press the darkest tones to black.
     float tone = max(col.r, max(col.g, col.b));
     col *= tone / (tone + crush + 1e-6) * intro;
-    FRAGCOLOR = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    // Lights may go past white: the layer keeps it (half floats), for the glow.
+    FRAGCOLOR = vec4(pow(clamp(col, 0.0, 64.0), vec3(1.0 / 2.2)), 1.0);
 }

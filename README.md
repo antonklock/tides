@@ -102,7 +102,9 @@ in red. The scenes are listed in `web/scenes.json`, with `"script": true`
 for one that has a `web.js`. ribbons isn't on the web yet.
 
 cables is as heavy in a browser as in Qt: it wants a real GPU, and on a
-weak one the page can stop responding. To see where the time goes, add
+weak one the page can stop responding. On a phone it draws a lighter view
+(no fine lining or riders by the ship, the canvas at no more than 1.5x);
+`?quality=low` or `?quality=full` picks either anywhere. To see where the time goes, add
 `?profile` (each part of the view timed, logged to the console every ten
 frames; `?profile=vertex` draws into a few pixels, leaving roughly the
 vertex shaders' share) and `?skip=wallFittingsRow,liningSmall` to leave meshes out

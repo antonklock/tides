@@ -63,6 +63,9 @@ Item {
     layer.enabled: grain > 0 || glow > 0
     layer.mipmap: glow > 0                 // the glow blurs through the mipmaps
     layer.smooth: true
+    // Half floats, here and in the view: the lights (the pulses most) go
+    // past white, and the glow spreads them by how far past.
+    layer.format: ShaderEffectSource.RGBA16F
     layer.effect: ShaderEffect {
         property real glow: root.glow
         property real time: root.time
@@ -101,6 +104,7 @@ Item {
 
     View3D {
         id: scene
+        renderFormat: ShaderEffectSource.RGBA16F
         // Taller than the screen and centred on the windscreen, running off
         // the top (it's clipped there).
         x: 0
@@ -670,6 +674,7 @@ Item {
 
             cam.position = local(pos);
             cam.rotation = basisQuat(right, up, mul(F, -1));
+            pulseLights(pos);
             swayCockpit(F, up, right);
         }
 
@@ -955,6 +960,66 @@ Item {
         // Energy pulses: how far they've moved, wrapped (double precision here).
         readonly property real flow: (flowSpeed * time) % wrapLength
 
+        // ------------------------------------------------- the pulses' light
+        // The pulse heads nearest the ship, as lights for the shaders (their
+        // pulseLight): two matrices of four, a light to a column: where (as
+        // the materials' vWorld, from the origin), and in w which cable
+        // (0-5) plus how strong (0..1; 0: none). Nearest first, fading out
+        // by pulseReach from the camera.
+        property real pulseReach: 7.0
+        property matrix4x4 pulsesA: Qt.matrix4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        property matrix4x4 pulsesB: Qt.matrix4x4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        // Each cable's pulses, offset along it (as pipes.frag's pulseOffset).
+        function pulseOffset(c) { return (c * 0.381966 + 0.2) % 1; }
+        // A point on a pipe's wall: s along, a round, h in off the wall (as
+        // pipes.vert's surface()), absolute.
+        function wallPoint(seg, s, a, h) {
+            let C, T;
+            if (s < seg.leadA) {
+                C = mul(seg.d0, s);
+                T = seg.d0;
+            } else if (s > seg.len - seg.leadB) {
+                C = sub(seg.endLocal, mul(seg.d1, seg.len - s));
+                T = seg.d1;
+            } else {
+                const t = Math.max(0, Math.min(1, (s - seg.leadA) / seg.bezLen)), m = 1 - t, b = seg.b;
+                C = bez(b, t);
+                T = norm(add(add(mul(sub(b[1], b[0]), 3 * m * m), mul(sub(b[2], b[1]), 6 * m * t)),
+                             mul(sub(b[3], b[2]), 3 * t * t)));
+            }
+            const N = perpTo(seg.up, T), B = cross(T, N);
+            return add(add(seg.p0, C), mul(add(mul(N, Math.cos(a)), mul(B, Math.sin(a))), tubeRadius - h));
+        }
+        function pulseLights(eye) {
+            const lit = [];
+            const now = (flowSpeed * time) % wrapLength;
+            const edge = (a, b, x) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+            for (const seg of tubes) {
+                if (!seg.biome.energy || Math.hypot(...sub(eye, seg.p0)) > seg.len + pulseReach + 2) continue;
+                for (let c = 0; c < 6; c++) {
+                    // Heads (pipes.frag's pulse at its peak) every 8 along.
+                    const first = now - seg.sOffset + 8 * (0.985 - pulseOffset(c));
+                    for (let s = ((first % 8) + 8) % 8; s <= seg.len; s += 8) {
+                        // Where the pipe opens into space the cables dive into the lining.
+                        const dive = 0.5 * ((seg.fromSpace ? 1 - edge(1.4, 3.6, s) : 0)
+                                          + (seg.endKind < 0 ? edge(seg.len - 3.6, seg.len - 1.4, s) : 0));
+                        const p = wallPoint(seg, s, (c + 0.5) * Math.PI / 3, 0.36 - dive);
+                        const d = Math.hypot(...sub(p, eye));
+                        const k = (1 - edge(0.6 * pulseReach, pulseReach, d)) * Math.max(0, 1 - dive / 0.25);
+                        if (k > 0.001) lit.push({ p: sub(p, origin), w: c + Math.min(k, 0.999), d: d });
+                    }
+                }
+            }
+            lit.sort((x, y) => x.d - y.d);
+            const col = (i, j) => i < lit.length ? (j < 3 ? lit[i].p[j] : lit[i].w) : 0;
+            const four = (o) => Qt.matrix4x4(col(o, 0), col(o + 1, 0), col(o + 2, 0), col(o + 3, 0),
+                                             col(o, 1), col(o + 1, 1), col(o + 2, 1), col(o + 3, 1),
+                                             col(o, 2), col(o + 1, 2), col(o + 2, 2), col(o + 3, 2),
+                                             col(o, 3), col(o + 1, 3), col(o + 2, 3), col(o + 3, 3));
+            pulsesA = four(0);
+            pulsesB = four(4);
+        }
+
         function roll() {
             root.seed = Math.random() * 1000;
             net = null;
@@ -1025,8 +1090,8 @@ Item {
         // corners (VERTEX: corner, face). See pipes.vert.
         readonly property var liningLayers: [
             { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
-            { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
-            { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 }
+            { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 12, fineRings: 21, pipes: 2 },
+            { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 6, fineRings: 9, pipes: 2 }
         ]
         readonly property int liningRings: 8
         readonly property int cityAlong: 8         // the city: lots per block, along
@@ -1111,14 +1176,14 @@ Item {
                 const big = scene.liningLayers[0], mid = scene.liningLayers[1];
                 for (let j = 0; j < big.cellsAlong; j++) {
                     for (let i = 0; i < big.cellsRound; i++) {
-                        for (let n = 0; n < 9; n++) tubeAt(13, n, 0, j, i, 6, 18);
-                        for (let n = 0; n < 3; n++) tubeAt(14, n, 0, j, i, 5, 25);
+                        for (let n = 0; n < 6; n++) tubeAt(13, n, 0, j, i, 4, 12);
+                        for (let n = 0; n < 2; n++) tubeAt(14, n, 0, j, i, 4, 17);
                     }
                 }
                 for (let j = 0; j < mid.cellsAlong; j++)
                     for (let i = 0; i < mid.cellsRound; i++)
                         for (let on = 0; on < mid.pipes; on++)
-                            for (let n = 0; n < 6; n++) tubeAt(15, n, on, j, i, 5, 25);
+                            for (let n = 0; n < 4; n++) tubeAt(15, n, on, j, i, 4, 17);
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
@@ -1712,6 +1777,8 @@ Item {
                     property real nearSurfaces: scene.nearSurfaces
                     property real nearLights: scene.nearLights
                     property real brightLights: scene.brightLights
+                    property matrix4x4 pulsesA: scene.pulsesA
+                    property matrix4x4 pulsesB: scene.pulsesB
                     property real crush: scene.crush
                     property real fogTime: scene.time
                     property vector4d planet: scene.planetBall
@@ -1782,6 +1849,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
@@ -1890,6 +1959,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
@@ -1983,6 +2054,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: tube.nearFirst
                         property real fineFirst: tube.fineFirst
@@ -2073,6 +2146,8 @@ Item {
                     property real nearSurfaces: scene.nearSurfaces
                     property real nearLights: scene.nearLights
                     property real brightLights: scene.brightLights
+                    property matrix4x4 pulsesA: scene.pulsesA
+                    property matrix4x4 pulsesB: scene.pulsesB
                     property real crush: scene.crush
                     property real fogTime: scene.time
                     property vector4d planet: scene.planetBall
@@ -2141,6 +2216,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst
@@ -2248,6 +2325,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst
@@ -2341,6 +2420,8 @@ Item {
                         property real nearSurfaces: scene.nearSurfaces
                         property real nearLights: scene.nearLights
                         property real brightLights: scene.brightLights
+                        property matrix4x4 pulsesA: scene.pulsesA
+                        property matrix4x4 pulsesB: scene.pulsesB
                         property real crush: scene.crush
                         property real nearFirst: hub.nearFirst
                         property real fineFirst: hub.fineFirst

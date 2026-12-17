@@ -82,6 +82,7 @@ def convert(qml):
             continue
         l = l[4:] if l.startswith("    ") else l        # the View3D's indent, less create()'s
         l = l.replace("Qt.vector2d", "qv2").replace("Qt.vector3d", "qv3").replace("Qt.vector4d", "qv4")
+        l = l.replace("Qt.matrix4x4", "qm4")
         l = l.replace("root.", "")
         l = l.replace("cam.position = local(pos);", "camPos = local(pos);")
         l = l.replace("cam.rotation = basisQuat(right, up, mul(F, -1));", "camBasis = { right, up, forward: F };")

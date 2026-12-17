@@ -27,6 +27,12 @@ const PROFILE = new URLSearchParams(location.search).get("profile");
 // ?skip=wallFittingsRow,liningSmall: leave those meshes out (by their names in render()),
 // to see what they add.
 const SKIP = new Set((new URLSearchParams(location.search).get("skip") || "").split(",").filter(Boolean));
+// ?quality=low (the default on phones): no fine lining or riders by the
+// ship, the coarse lining all the way, and the canvas at no more than 1.5x.
+// ?quality=full to see it all on a phone.
+const QUALITY = new URLSearchParams(location.search).get("quality")
+    || (matchMedia("(pointer: coarse)").matches && Math.min(screen.width, screen.height) < 600 ? "low" : "full");
+const LOW = QUALITY === "low";
 
 // ------------------------------------------------------------ the tweaks
 // Root's, as in Scene.qml. The View3D's are in create(), with its code.
@@ -39,8 +45,8 @@ const drop = Math.min(cockpitDrop, (cockpitZoom - 1) / 2 - 0.05);
 const along = 192, around = 64;
 const liningLayers = [
     { cellsAlong: 4, cellsRound: 6, sides: 10, fineSides: 24, fineRings: 9, pipes: 1 },
-    { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 16, fineRings: 29, pipes: 2 },
-    { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 8, fineRings: 13, pipes: 2 },
+    { cellsAlong: 8, cellsRound: 12, sides: 8, fineSides: 12, fineRings: 21, pipes: 2 },
+    { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 6, fineRings: 9, pipes: 2 },
 ];
 const liningRings = 8, cityAlong = 8, cityRound = 18, blocksPerPipe = 10;
 const collarBuildings = 28, collarArcs = 12, collarFeeders = 8;
@@ -62,6 +68,7 @@ const PIPE = {
     vec3: ["b0", "b1", "b2", "b3", "d0", "d1", "refUp", "endPos"],
     vec4: ["hubA", "armA0", "armA1", "armA2", "armA3", "armA4",
            "hubB", "armB0", "armB1", "armB2", "armB3", "armB4"],
+    mat4: ["pulsesA", "pulsesB"],
 };
 const MATERIALS = {
     wall: [FOG, PIPE],
@@ -220,13 +227,13 @@ function ridersMesh() {
     const big = liningLayers[0], mid = liningLayers[1];
     for (let j = 0; j < big.cellsAlong; j++)
         for (let i = 0; i < big.cellsRound; i++) {
-            for (let n = 0; n < 9; n++) tubeAt(m, 13, [13, n, 0], [j, i], 6, 18);
-            for (let n = 0; n < 3; n++) tubeAt(m, 14, [14, n, 0], [j, i], 5, 25);
+            for (let n = 0; n < 6; n++) tubeAt(m, 13, [13, n, 0], [j, i], 4, 12);
+            for (let n = 0; n < 2; n++) tubeAt(m, 14, [14, n, 0], [j, i], 4, 17);
         }
     for (let j = 0; j < mid.cellsAlong; j++)
         for (let i = 0; i < mid.cellsRound; i++)
             for (let on = 0; on < mid.pipes; on++)
-                for (let n = 0; n < 6; n++) tubeAt(m, 15, [15, n, on], [j, i], 5, 25);
+                for (let n = 0; n < 4; n++) tubeAt(m, 15, [15, n, on], [j, i], 4, 17);
     return m;
 }
 
@@ -403,6 +410,8 @@ function viewMatrix(p, right, up, forward) {
 const qv2 = (x, y) => [x, y];
 const qv3 = (x, y, z) => [x, y, z];
 const qv4 = (x, y, z, w) => [x, y, z, w];
+// Qt.matrix4x4: its values row by row; GL wants them column by column.
+const qm4 = (...m) => [0, 1, 2, 3].flatMap((c) => [m[c], m[4 + c], m[8 + c], m[12 + c]]);
 
 export default function create(ctx) {
     const { gl } = ctx;
@@ -963,6 +972,7 @@ export default function create(ctx) {
 
         camPos = local(pos);
         camBasis = { right, up, forward: F };
+        pulseLights(pos);
         swayCockpit(F, up, right);
     }
 
@@ -1222,6 +1232,66 @@ export default function create(ctx) {
         cockpitRot = c.x[2];
     }
 
+    // ------------------------------------------------- the pulses' light
+    // The pulse heads nearest the ship, as lights for the shaders (their
+    // pulseLight): two matrices of four, a light to a column: where (as
+    // the materials' vWorld, from the origin), and in w which cable
+    // (0-5) plus how strong (0..1; 0: none). Nearest first, fading out
+    // by pulseReach from the camera.
+    let pulseReach = 7.0;
+    let pulsesA = qm4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let pulsesB = qm4(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // Each cable's pulses, offset along it (as pipes.frag's pulseOffset).
+    function pulseOffset(c) { return (c * 0.381966 + 0.2) % 1; }
+    // A point on a pipe's wall: s along, a round, h in off the wall (as
+    // pipes.vert's surface()), absolute.
+    function wallPoint(seg, s, a, h) {
+        let C, T;
+        if (s < seg.leadA) {
+            C = mul(seg.d0, s);
+            T = seg.d0;
+        } else if (s > seg.len - seg.leadB) {
+            C = sub(seg.endLocal, mul(seg.d1, seg.len - s));
+            T = seg.d1;
+        } else {
+            const t = Math.max(0, Math.min(1, (s - seg.leadA) / seg.bezLen)), m = 1 - t, b = seg.b;
+            C = bez(b, t);
+            T = norm(add(add(mul(sub(b[1], b[0]), 3 * m * m), mul(sub(b[2], b[1]), 6 * m * t)),
+                         mul(sub(b[3], b[2]), 3 * t * t)));
+        }
+        const N = perpTo(seg.up, T), B = cross(T, N);
+        return add(add(seg.p0, C), mul(add(mul(N, Math.cos(a)), mul(B, Math.sin(a))), tubeRadius - h));
+    }
+    function pulseLights(eye) {
+        const lit = [];
+        const now = (flowSpeed * time) % wrapLength;
+        const edge = (a, b, x) => { const k = Math.max(0, Math.min(1, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+        for (const seg of tubes) {
+            if (!seg.biome.energy || Math.hypot(...sub(eye, seg.p0)) > seg.len + pulseReach + 2) continue;
+            for (let c = 0; c < 6; c++) {
+                // Heads (pipes.frag's pulse at its peak) every 8 along.
+                const first = now - seg.sOffset + 8 * (0.985 - pulseOffset(c));
+                for (let s = ((first % 8) + 8) % 8; s <= seg.len; s += 8) {
+                    // Where the pipe opens into space the cables dive into the lining.
+                    const dive = 0.5 * ((seg.fromSpace ? 1 - edge(1.4, 3.6, s) : 0)
+                                      + (seg.endKind < 0 ? edge(seg.len - 3.6, seg.len - 1.4, s) : 0));
+                    const p = wallPoint(seg, s, (c + 0.5) * Math.PI / 3, 0.36 - dive);
+                    const d = Math.hypot(...sub(p, eye));
+                    const k = (1 - edge(0.6 * pulseReach, pulseReach, d)) * Math.max(0, 1 - dive / 0.25);
+                    if (k > 0.001) lit.push({ p: sub(p, origin), w: c + Math.min(k, 0.999), d: d });
+                }
+            }
+        }
+        lit.sort((x, y) => x.d - y.d);
+        const col = (i, j) => i < lit.length ? (j < 3 ? lit[i].p[j] : lit[i].w) : 0;
+        const four = (o) => qm4(col(o, 0), col(o + 1, 0), col(o + 2, 0), col(o + 3, 0),
+                                         col(o, 1), col(o + 1, 1), col(o + 2, 1), col(o + 3, 1),
+                                         col(o, 2), col(o + 1, 2), col(o + 2, 2), col(o + 3, 2),
+                                         col(o, 3), col(o + 1, 3), col(o + 2, 3), col(o + 3, 3));
+        pulsesA = four(0);
+        pulsesB = four(4);
+    }
+
     function roll() {
         seed = Math.random() * 1000;
         net = null;
@@ -1398,7 +1468,12 @@ export default function create(ctx) {
 
     // The layer: the view drawn with MSAA, resolved into a texture with
     // mipmaps (layer.mipmap, for the glow), the cockpit drawn on top.
-    const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
+    // In half floats where the browser can draw into them (as Qt's, see
+    // Scene.qml): the lights go past white, for the glow. Else in bytes.
+    const halfFloat = !!(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
+    const format = halfFloat ? gl.RGBA16F : gl.RGBA8;
+    const samples = Math.min(4, halfFloat ? Math.max(0, ...gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES))
+                                      : gl.getParameter(gl.MAX_SAMPLES));
     const layer = { w: 0, h: 0, msaa: null, color: null, depth: null, resolve: null, tex: null };
     function sizeLayer(w, h) {
         if (layer.w === w && layer.h === h) return;
@@ -1413,7 +1488,7 @@ export default function create(ctx) {
         layer.h = h;
         layer.color = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, layer.color);
-        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, w, h);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
         layer.depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, layer.depth);
         gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
@@ -1424,7 +1499,7 @@ export default function create(ctx) {
         layer.tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, layer.tex);
         const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
-        gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, w, h);
+        gl.texStorage2D(gl.TEXTURE_2D, levels, format, w, h);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1465,7 +1540,7 @@ export default function create(ctx) {
             tubeRadius, hubRadius, leadLen: lead,
             flow: (flowSpeed * time) % wrapLength,
             fogDensity, fogColor, fogStart, fogRange, fogLight, fogWisps, fogNear, fogGlowNear, fogGlowFar,
-            darkNear, darkFar, nearSurfaces, nearLights, brightLights, crush,
+            darkNear, darkFar, nearSurfaces, nearLights, brightLights, crush, pulsesA, pulsesB,
             grimeBump, grimeAmount, cityLight,
             fogTime: time, planet: planetBall(), fogOrigin: origin, intro,
         };
@@ -1583,7 +1658,7 @@ export default function create(ctx) {
             const nearFirst = Math.max(0, Math.floor((shipIn - 0.6 + blockShift) / lotLength));
             const inView = shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 1);
             const near = inView && shipIn > -14;
-            const fineFirst = inView && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
+            const fineFirst = inView && !LOW && shipIn > -7.5 ? Math.floor(nearFirst / 8) : -100;
             // Its blocks drawn: those from a little behind the ship to
             // past what pipes.vert draws.
             const firstBlock = Math.floor(t.sOffset / blockLength);
@@ -1609,7 +1684,7 @@ export default function create(ctx) {
         for (const h of hubs.slice(0, hubSlots)) {
             const near = shipAt > h.at - 15 && shipAt < h.at + 4;
             const inView = shipAt > h.at - 34 && shipAt < h.at + 4;
-            const where = { nearFirst: 0, fineFirst: inView && shipAt > h.at - 8.5 ? 0 : -100, blockFirst: 0 };
+            const where = { nearFirst: 0, fineFirst: inView && !LOW && shipAt > h.at - 8.5 ? 0 : -100, blockFirst: 0 };
             const city = h.biome.city;
             const at = local(h.pos), uw = hubValues(h, true, where), up = hubValues(h, false, where);
             draw("wall", uw, grid, at);
@@ -1679,6 +1754,7 @@ export default function create(ctx) {
     return {
         values,
         ready,
+        maxDpr: LOW ? 1.5 : 2,
         roll() {
             roll();
             values.seed = seed;

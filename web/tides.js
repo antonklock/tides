@@ -259,10 +259,11 @@ if (LIVE) {
 // Sizes in CSS pixels, as Qt's are in logical pixels: the shaders draw their
 // lines `1 / resolution.y` wide, so this keeps them looking as they do in Qt.
 // The canvas itself is drawn at the device's pixels (capped at 2x, to keep
-// phones cool).
+// phones cool, or at the scene's maxDpr).
 const size = { w: 1, h: 1, dpr: 1 };
 function resize() {
-    size.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cap = current && current.scene && current.scene.maxDpr || 2;
+    size.dpr = Math.min(window.devicePixelRatio || 1, cap);
     size.w = canvas.clientWidth;
     size.h = canvas.clientHeight;
     const w = Math.max(1, Math.round(size.w * size.dpr)), h = Math.max(1, Math.round(size.h * size.dpr));
