@@ -373,7 +373,11 @@ void MAIN()
     col *= exp(-dist * fogDensity) * mix(nearSurfaces, 1.0, lights);
     glow *= exp(-dist * fogDensity * 0.7) * mix(nearLights, 1.0, lights);
     // The pulses light what's round them, however near the ship.
-    col += litBase * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
+    // (Warm surfaces catch it greyed, the blue ones on their own colour:
+    // as pipes.frag.)
+    float grey = dot(litBase, vec3(0.3, 0.59, 0.11));
+    vec3 under = litBase.r > litBase.b ? vec3(grey) : litBase;
+    col += under * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Fog: clear near the ship, then everything, lights too, sinks into
     // it (see volumetricFog).
     col = volumetricFog(col + glow, -V, dist);
