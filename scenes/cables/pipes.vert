@@ -68,6 +68,7 @@ VARYING vec2 vKind;     // the city: what kind of thing (K_), and which part (bo
 
 const float WRAP = 96.0;           // Scene.qml's wrapLength
 const float BLOCK = WRAP / 23.0;   // the block's length
+const float SUPPORTS = 3.0;        // a light cable's supports to a block (as Scene.qml's lining mesh)
 const float BEND = 0.3;            // elbows' bend radius, in cells
 
 float hash3(vec3 p)
@@ -597,11 +598,59 @@ void MAIN()
     // The fine lining (NORMAL.z 1) is only drawn for two blocks by the
     // ship, from fineFirst on, and what rides on it for three; the rest
     // of the lining, and the city, for those a pipe needs, from blockFirst.
-    bool fine = layer > 12.5 || (layer < 3.5 && NORMAL.z > 0.5);
+    bool fine = (layer > 12.5 && layer < 15.5) || ((layer < 3.5 || layer > 15.5) && NORMAL.z > 0.5);
     b += fine ? fineFirst : blockFirst;
     float firstBlock = floor(sOffset / BLOCK);
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
+
+    if (layer > 15.5) {
+        // A light cable's support (SUPPORTS to a block): a clamp round the
+        // cable (slot 0) and a post from it down to the wall (slot 1).
+        vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+        vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = 2.0; vHeight = 0.0;
+        vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+        POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+        if (hub || hasEnergy < 0.5) return;
+        Piece p = pieceOf(3.0, 0.0, vec2(0.0, UV1.y), blockIndex, circ);
+        float u = (UV1.x + 0.5 + 0.5 * (hash3(vec3(blockIndex * 7.0 + UV1.x, UV1.y, 361.0)) - 0.5)) / SUPPORTS;
+        float sAt = s0 + u * BLOCK;
+        if (sAt < 0.3 || sAt > wallLen - 0.3 || cableDive(sAt) > 0.01) return;
+        vec3 Tc, Rc, Oc;
+        vec3 at = surface(sAt, p.middle.y / wallR, 0.0, Tc, Rc, Oc);
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(at, 1.0)).xyz - CAMERA_POSITION);
+        if (camDist > 18.0) return;
+        vec3 C, T, side, up;
+        float s, h;
+        float r = pieceFrame(p, s0, u, C, T, side, up, s, h);
+        vec3 pos, n;
+        if (slot < 0.5) {
+            // The clamp: a band round the cable, a little wider than it's thick.
+            float ang = ring * 6.2831853;
+            vec3 outw = cos(ang) * side + sin(ang) * up;
+            vec3 c0 = C + (r + 0.005) * outw;
+            n = cos(phi) * outw + sin(phi) * T;
+            pos = c0 + 0.005 * cos(phi) * outw + 0.011 * sin(phi) * T;
+            vHeight = h + r * sin(ang);
+        } else {
+            // The post: a flat strap from under the clamp down into the
+            // lining, flaring to a foot.
+            float w = mix(2.2, 1.0, ring);
+            vec3 c0 = C - up * mix(h + 0.02, r + 0.004, ring);
+            n = cos(phi) * side + sin(phi) * T;
+            pos = c0 + 0.0045 * w * cos(phi) * side + 0.010 * w * sin(phi) * T;
+            vHeight = ring * h;
+        }
+        vLocal = pos;
+        vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
+        vNormal = n;
+        vS = s;
+        vFlowS = s + sOffset;
+        vTone = 0.35 + 0.3 * hash3(vec3(blockIndex * 7.0 + UV1.x, UV1.y, 362.0));
+        vPanel = vec4(ring * 0.1, phi * 0.01, 0.01, 0.0);
+        POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+        return;
+    }
 
     if (layer > 12.5) {
         // Small pipes on the lining's bigger ones: along a big pipe (13),

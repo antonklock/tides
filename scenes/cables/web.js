@@ -217,7 +217,14 @@ function liningMesh(fine, layers) {
                            fine ? L.fineRings : liningRings);
     });
     if (layers.includes(3))
-        for (let c = 0; c < 6; c++) tubeAt(m, 3, [3, 0, fine ? 1 : 0], [0, c], fine ? 14 : 6, fine ? 33 : liningRings);
+        for (let c = 0; c < 6; c++) {
+            tubeAt(m, 3, [3, 0, fine ? 1 : 0], [0, c], fine ? 14 : 6, fine ? 33 : liningRings);
+            // Its supports (pipes.vert's SUPPORTS): a clamp round it, and a post down to the wall.
+            for (let k = 0; k < 3; k++) {
+                tubeAt(m, 16, [16, 0, fine ? 1 : 0], [k, c], fine ? 6 : 4, fine ? 13 : 7);
+                tubeAt(m, 16, [16, 1, fine ? 1 : 0], [k, c], 4, 2);
+            }
+        }
     return m;
 }
 
@@ -356,6 +363,15 @@ function planetMesh() {
                 for (let j = 0; j <= 16; j++) put(r / 12, 0, j / 16 * 2 * Math.PI, 0, 1, 0, k, n, 6);
             quads(first, 12, 16);
         }
+        // An energy opening's power line (space.vert): three cables, ten
+        // rings to a span, and four boxes to a tower, and its terminal.
+        for (let n = 0; n < 3; n++) {
+            const first = m.count;
+            for (let r = 0; r <= 90; r++)
+                for (let j = 0; j <= 4; j++) put(r / 90, 0, j / 4 * 2 * Math.PI, 0, 1, 0, k, n, 7);
+            quads(first, 90, 4);
+        }
+        for (let n = 0; n < 33; n++) box(k, n, 8);
     }
     return m;
 }
@@ -1608,6 +1624,7 @@ export default function create(ctx) {
         return { imageScale, top, windowY };
     }
 
+    let warming = 3;
     function render() {
         const W = ctx.width(), H = ctx.height(), dpr = ctx.dpr();
         const fw = gl.drawingBufferWidth, fh = gl.drawingBufferHeight;
@@ -1653,8 +1670,11 @@ export default function create(ctx) {
             timed(`${kind} ${mesh.name}`, () => drawMesh(mesh, n));
         };
 
-        // Out in space: the planet, and the sky round the ship.
-        if (planet) {
+        // Out in space: the planet, and the sky round the ship (and for the
+        // first few frames, though there's none, to nothing: Scene.qml's
+        // warming).
+        if (planet || warming > 0) {
+            if (!planet) warming--;
             const ball = planetBall();
             draw("space", spaceValues(0), planetGeometry, ball.slice(0, 3));
             draw("space", spaceValues(1), grid, camPos);
