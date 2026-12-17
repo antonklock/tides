@@ -9,6 +9,8 @@ VARYING vec3 vPos;      // model space
 VARYING vec3 vWorld;
 VARYING vec3 vNormal;
 VARYING vec3 vPart;     // x: which part (as UV1.x); blocks: y its shade; pipes: y its shade, z how far along; rims: y round (radians), z the radius
+VARYING vec4 vShape;    // what's built by an opening (parts 5, 6): boxes: across a side and up it (or x, z on its roof), 1 on its roof;
+                        // lathes: round (radians), up, how far up its profile (0..1); w: its kind + 100 * which opening
 
 float hash3(vec3 p)
 {
@@ -22,6 +24,114 @@ vec4 mouth(float i)
     return i < 0.5 ? mouth0 : i < 1.5 ? mouth1 : i < 2.5 ? mouth2 : i < 3.5 ? mouth3
          : i < 4.5 ? mouth4 : i < 5.5 ? mouth5 : i < 6.5 ? mouth6 : i < 7.5 ? mouth7
          : i < 8.5 ? mouth8 : i < 9.5 ? mouth9 : i < 10.5 ? mouth10 : mouth11;
+}
+
+// The ground round an opening is in SECTORS: pipes come in over some of
+// them (two at least), and the rest are built on, by the opening's biome.
+const float SECTORS = 6.0;
+bool pipesIn(float k, float s)
+{
+    if (s < 0.5) return true;
+    if (abs(s - 3.0) < 0.5) return false;
+    return hash3(vec3(k, s, planetSeed + 21.3)) < 0.45;
+}
+// The angle round for a pipe at f (0..1) across all of an opening's pipe sectors.
+float pipeAngle(float k, float f)
+{
+    float P = 0.0;
+    for (int s = 0; s < 6; s++) if (pipesIn(k, float(s))) P += 1.0;
+    float at = f * P, idx = min(floor(at), P - 1.0), seen = 0.0;
+    for (int s = 0; s < 6; s++) {
+        if (!pipesIn(k, float(s))) continue;
+        if (seen == idx) return (float(s) + 0.1 + 0.8 * (at - idx)) / SECTORS * 6.2831853;
+        seen += 1.0;
+    }
+    return 0.0;
+}
+
+// A lathe's profile at u (0..1, from its foot up and round to the middle
+// of its top): radius and height. shape 0: a drum under a dome (k how
+// high the dome is, of R); 1: a column; 2: a cooling tower, open on top.
+vec2 profileAt(float shape, float u, float R, float H, float k)
+{
+    if (shape < 0.5) {
+        if (u < 0.3) return vec2(R, mix(-0.05, H, u / 0.3));
+        float a = (u - 0.3) / 0.7 * 1.5707963;
+        return vec2(R * cos(a), H + k * R * sin(a));
+    } else if (shape < 1.5) {
+        if (u < 0.85) return vec2(R, mix(-0.05, H, u / 0.85));
+        return vec2(R * (1.0 - (u - 0.85) / 0.15), H);
+    }
+    if (u < 0.92) {
+        float h = u / 0.92;
+        float r = h < 0.75 ? mix(R, 0.66 * R, 1.0 - pow(1.0 - h / 0.75, 2.0))
+                           : mix(0.66 * R, 0.78 * R, pow((h - 0.75) / 0.25, 2.0));
+        return vec2(r, mix(-0.05, H, h));
+    }
+    return vec2(0.78 * R * (1.0 - 1.9 * (u - 0.92)), H);
+}
+
+// What an opening's biome builds in a sector (b: 0 pipes, 1 energy, 2
+// city), item j: where (out from the opening's middle, across), its kind,
+// and for a box its half sizes (x out, z across) and height, how high it's
+// lifted and tilted; for a lathe (R, H, shape, dome) in size and lift.
+// Kinds: 0 shed, 1 pipe rack, 2 plant, 3 tank, 4 column, 5 flare stack;
+// 10 solar panels, 11 substation, 12 cooling tower, 13 reactor, 14 pylon;
+// 20 a landing bay, 21 a building, 22 an observatory, 23 a mast, 24 a dome.
+void builtBox(float b, float j, vec4 h, out vec2 at, out float kind, out vec3 size, out float lift, out float tilt)
+{
+    lift = 0.0;
+    tilt = 0.0;
+    if (b > 1.5) {
+        if (j < 0.5) {
+            kind = 20.0; at = vec2(4.0, 0.2 * (h.x - 0.5)); size = vec3(0.5, 0.05, 0.42);
+        } else {
+            // A block of buildings: four across, three deep, taller nearer the opening.
+            float c = mod(j - 1.0, 4.0), row = floor((j - 1.0) / 4.0);
+            float out_ = 2.05 + 0.55 * row + 0.1 * (h.x - 0.5);
+            kind = 21.0;
+            at = vec2(out_, (c - 1.5) * 0.47 * out_ / 2.4 + 0.08 * (h.y - 0.5));
+            size = vec3(mix(0.1, 0.2, h.z), mix(0.35, 1.7, h.w * h.w) * (1.0 - 0.25 * row), mix(0.1, 0.2, h.x));
+        }
+    } else if (b > 0.5) {
+        if (j < 9.5) {
+            // Solar panels, two rows of five.
+            float row = floor(j / 5.0), c = mod(j, 5.0);
+            kind = 10.0; at = vec2(2.1 + 0.55 * row, (c - 2.0) * 0.5); size = vec3(0.19, 0.012, 0.22);
+            lift = 0.08; tilt = 0.5;
+        } else {
+            kind = 11.0; at = vec2(3.25, (j - 10.5) * 1.0); size = vec3(0.15, mix(0.1, 0.17, h.x), 0.2);
+        }
+    } else {
+        if (j < 1.5) {
+            kind = 0.0; at = vec2(2.2 + 0.1 * j, (j - 0.5) * 1.3); size = vec3(0.17, 0.15, 0.4);
+        } else if (j < 4.5) {
+            kind = 1.0; at = vec2(2.8 + 0.18 * (j - 2.0), 0.0); size = vec3(0.03, 0.025, 0.95); lift = 0.16 + 0.06 * (j - 2.0);
+        } else {
+            float c = j - 5.0;
+            kind = 2.0; at = vec2(3.4 + 0.35 * mod(c, 3.0) + 0.15 * h.x, (c - 3.0) * 0.36 + 0.1 * (h.y - 0.5));
+            size = vec3(mix(0.06, 0.15, h.y), mix(0.06, 0.24, h.z), mix(0.06, 0.15, h.w));
+        }
+    }
+}
+void builtLathe(float b, float j, vec4 h, out vec2 at, out float kind, out vec4 shape)
+{
+    if (b > 1.5) {
+        if (j < 0.5)      { kind = 22.0; at = vec2(5.0, -0.5);  shape = vec4(0.42, 0.2, 0.0, 1.0); }
+        else if (j < 1.5) { kind = 23.0; at = vec2(3.6, 1.35);  shape = vec4(0.045, mix(1.8, 2.6, h.y), 1.0, 0.0); }
+        else if (j < 2.5) { kind = 24.0; at = vec2(4.7, 1.0);   shape = vec4(0.24, 0.08, 0.0, 0.9); }
+        else              { kind = 22.0; at = vec2(3.9, -1.35); shape = vec4(0.26, 0.14, 0.0, 1.0); }
+    } else if (b > 0.5) {
+        if (j < 0.5)      { kind = 12.0; at = vec2(4.7, -0.8); shape = vec4(0.42, 1.15, 2.0, 0.0); }
+        else if (j < 1.5) { kind = 13.0; at = vec2(3.9, 1.1);  shape = vec4(0.34, 0.24, 0.0, 1.0); }
+        else if (j < 2.5) { kind = 14.0; at = vec2(3.3, 0.0);  shape = vec4(0.025, 1.3, 1.0, 0.0); }
+        else              { kind = 12.0; at = vec2(4.4, 0.55); shape = vec4(0.32, 0.9, 2.0, 0.0); }
+    } else {
+        if (j < 0.5)      { kind = 3.0; at = vec2(4.6, -0.7);  shape = vec4(0.3, 0.28, 0.0, 0.35); }
+        else if (j < 1.5) { kind = 4.0; at = vec2(3.6, 0.95);  shape = vec4(0.06, mix(1.2, 1.7, h.y), 1.0, 0.0); }
+        else if (j < 2.5) { kind = 5.0; at = vec2(4.9, 0.6);   shape = vec4(0.03, 2.0, 1.0, 0.0); }
+        else              { kind = 3.0; at = vec2(4.0, -1.35); shape = vec4(0.2, 0.22, 0.0, 0.35); }
+    }
 }
 
 // The way out at (x, y) units over the ground from the planet's top.
@@ -74,6 +184,7 @@ void MAIN()
 {
     vec3 p, n;
     vPart = vec3(UV1.x, 0.0, 0.0);
+    vShape = vec4(0.0);
     bool gone = false;
     if (isSky > 0.5) {
         float th = UV0.x * 3.14159265, a = UV0.y * 6.2831853;
@@ -100,7 +211,7 @@ void MAIN()
             vec4 m = mouth(float(i));
             if (m.w > -0.5) clear = min(clear, length(o - m.xyz) * planetRadius);
         }
-        clear -= max(size.x, size.y) * 1.42 + 3.0;
+        clear -= max(size.x, size.y) * 1.42 + 6.0;         // what's built round them reaches ~5.5
         gone = clear < 0.0;
         tall = min(tall, 0.25 + 0.45 * clear);
         float t = r1 * 6.2831853;
@@ -114,7 +225,50 @@ void MAIN()
         gone = m.w < -0.5;
         vec3 o = m.xyz;
         vec3 e = normalize(cross(o, cross(east, o))), f = cross(o, e);
-        if (UV1.x > 3.5) {
+        if (UV1.x > 4.5) {
+            // What's built where no pipes come in: in sector s, item j.
+            float per = UV1.x > 5.5 ? 4.0 : 12.0;
+            float s = floor(UV0.y / per), j = mod(UV0.y, per);
+            gone = gone || pipesIn(UV0.x, s);
+            vec4 h = vec4(hash3(vec3(UV0, planetSeed + 31.1)), hash3(vec3(UV0, planetSeed + 32.3)),
+                          hash3(vec3(UV0, planetSeed + 33.7)), hash3(vec3(UV0, planetSeed + 34.9)));
+            float th = (s + 0.5 + 0.12 * (h.w - 0.5)) / SECTORS * 6.2831853;
+            vec3 X = cos(th) * e + sin(th) * f, Z = cross(X, o);
+            vec2 at;
+            float kind;
+            if (UV1.x < 5.5) {
+                // A box: VERTEX its corner (x, z -1..1, y 0..1).
+                vec3 size;
+                float lift, tilt;
+                builtBox(m.w, j, h, at, kind, size, lift, tilt);
+                vec3 q = vec3(size.x * VERTEX.x, -0.05 + (size.y + 0.05) * VERTEX.y, size.z * VERTEX.z);
+                vec3 nq = NORMAL;
+                // Panels lean back from the opening, to the light over it.
+                float c = cos(tilt), sn = sin(tilt);
+                q.xy = vec2(c * q.x + sn * q.y, -sn * q.x + c * q.y);
+                nq.xy = vec2(c * nq.x + sn * nq.y, -sn * nq.x + c * nq.y);
+                q.y += lift;
+                p = o * (planetRadius + q.y) + X * (at.x + q.x) + Z * (at.y + q.z);
+                n = X * nq.x + o * nq.y + Z * nq.z;
+                bool roof = NORMAL.y > 0.5;
+                vShape = vec4(roof ? vec2(size.x * VERTEX.x, size.z * VERTEX.z)
+                                   : vec2(abs(NORMAL.x) > 0.5 ? size.z * VERTEX.z : size.x * VERTEX.x, size.y * VERTEX.y),
+                              roof ? 1.0 : 0.0, kind + 100.0 * UV0.x);
+            } else {
+                // A lathe: VERTEX how far up its profile (0..1), and round.
+                vec4 sh;
+                builtLathe(m.w, j, h, at, kind, sh);
+                vec2 pr = profileAt(sh.z, VERTEX.x, sh.x, sh.y, sh.w);
+                vec2 d = profileAt(sh.z, min(VERTEX.x + 0.01, 1.0), sh.x, sh.y, sh.w)
+                       - profileAt(sh.z, max(VERTEX.x - 0.01, 0.0), sh.x, sh.y, sh.w);
+                vec2 nr = normalize(vec2(d.y, -d.x) + vec2(0.0, 1e-4));
+                vec3 w = cos(VERTEX.z) * X + sin(VERTEX.z) * Z;
+                p = o * (planetRadius + pr.y) + X * at.x + Z * at.y + w * pr.x;
+                n = w * nr.x + o * nr.y;
+                vShape = vec4(VERTEX.z, pr.y, VERTEX.x, kind + 100.0 * UV0.x);
+            }
+            vPart.y = mix(0.35, 1.0, h.z);
+        } else if (UV1.x > 3.5) {
             // A pipe: VERTEX how far along (0..1), and round it.
             float n_ = UV0.y;
             vec4 rnd = vec4(hash3(vec3(UV0, planetSeed + 12.1)), hash3(vec3(UV0, planetSeed + 13.7)),
@@ -122,7 +276,7 @@ void MAIN()
             float r = mix(0.016, 0.058, rnd.x * rnd.x);
             if (mod(n_, 6.0) < 0.5) r = mix(0.065, 0.1, rnd.y);
             float start = mix(5.5, 13.0, rnd.w), deep = mix(1.6, 3.8, rnd.z);
-            float angle = (n_ + 0.5 * rnd.y) / UV1.y * 6.2831853;
+            float angle = pipeAngle(UV0.x, (n_ + 0.5 * rnd.y) / UV1.y);   // bunched in their sectors
             vec3 C = pipeAt(VERTEX.x, rnd, angle, start, deep, r, o, e, f);
             vec3 T = normalize(pipeAt(VERTEX.x + 0.004, rnd, angle, start, deep, r, o, e, f)
                              - pipeAt(VERTEX.x - 0.004, rnd, angle, start, deep, r, o, e, f));
@@ -137,6 +291,7 @@ void MAIN()
             float r0 = hash3(vec3(UV0, planetSeed + 6.1)), r1 = hash3(vec3(UV0, planetSeed + 7.9));
             float r2 = hash3(vec3(UV0, planetSeed + 9.3));
             float t = (UV0.y + 0.6 * r0) / 18.0 * 6.2831853;
+            gone = gone || !pipesIn(UV0.x, mod(floor(t / 6.2831853 * SECTORS), SECTORS));
             vec3 X = cos(t) * e + sin(t) * f, Z = cross(X, o);
             bool rib = mod(UV0.y, 3.0) < 0.5;     // a duct running out from the rim
             float far = rib ? 2.6 : mix(1.9, 4.6, r1);

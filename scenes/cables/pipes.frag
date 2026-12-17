@@ -25,19 +25,17 @@ const vec3 GREEN = vec3(0.161, 0.827, 0.596);   // #29D398
 // times its shade), and catches the light in a pale blue sheen (SHEEN).
 const vec3 BODY  = vec3(0.16, 0.36, 1.0) * 0.6;
 const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
-// The pipes (the lining and the collars) are brown instead: each between
-// umber and rust, under dark grime (see grime), with a duller sheen.
-const vec3 UMBER = vec3(0.40, 0.205, 0.095);
-const vec3 RUST  = vec3(0.60, 0.235, 0.070);
+// The pipes (the lining and the collars) are deep red rust instead: each
+// between oxblood and rust, under dark grime (see grime), with a dark red
+// sheen.
+const vec3 OXBLOOD   = vec3(0.30, 0.050, 0.030);
+const vec3 DEEP_RUST = vec3(0.46, 0.090, 0.035);
 const vec3 SOOT  = vec3(0.085, 0.055, 0.040);
-const vec3 PIPE_SHEEN = vec3(0.62, 0.58, 0.52);
-// Among a city (hasCity) the palette is tighter: the buildings a blue so
-// deep it's nearly black, with a darker rim, and the pipes deep red rust.
+const vec3 PIPE_SHEEN = vec3(0.46, 0.26, 0.20);
+// Among a city (hasCity) the buildings are a blue so deep it's nearly
+// black, with a darker rim.
 const vec3 CITY_BODY  = vec3(0.03, 0.07, 0.42) * 0.6;
 const vec3 CITY_SHEEN = vec3(0.10, 0.26, 0.70);
-const vec3 OXBLOOD    = vec3(0.30, 0.050, 0.030);
-const vec3 DEEP_RUST  = vec3(0.46, 0.090, 0.035);
-const vec3 CITY_PIPE_SHEEN = vec3(0.46, 0.26, 0.20);
 vec3 body() { return hasCity > 0.5 ? CITY_BODY : BODY; }
 
 // The light: far ahead down the pipe, shining back at the ship, so what
@@ -270,7 +268,7 @@ vec3 grime(inout vec3 N, float tone, float px, out float lit)
     N = normalize(N - g);
     lit = clamp(1.0 + 1.3 * dot(N - smooth_, normalize(CAMERA_DIRECTION)), 0.3, 1.8);
     float rust = clamp(0.75 * fract(tone * 7.3) + 0.9 * (mid.w - 0.5), 0.0, 1.0);
-    vec3 paint = hasCity > 0.5 ? mix(OXBLOOD, DEEP_RUST, rust) : mix(UMBER, RUST, rust);
+    vec3 paint = mix(OXBLOOD, DEEP_RUST, rust);
     return mix(paint, SOOT, grimeAmount * caked) * (0.8 + 0.4 * fine.w);
 }
 
@@ -529,7 +527,7 @@ void MAIN()
         bool building = vLayer > 5.5 && vLayer < 6.5;
         float lit = 1.0;
         vec3 metal = mix(0.003, 0.014, vTone) * (building ? body() : grime(N, vTone, px, lit));
-        col = shadeIn(metal, building ? (hasCity > 0.5 ? CITY_SHEEN : SHEEN) : (hasCity > 0.5 ? CITY_PIPE_SHEEN : PIPE_SHEEN), N, V, dist, 1.0, 0.5);
+        col = shadeIn(metal, building ? (hasCity > 0.5 ? CITY_SHEEN : SHEEN) : PIPE_SHEEN, N, V, dist, 1.0, 0.5);
         float n = floor(vFace.x / 0.03);
         float lamp = step(abs(fract(vFace.x / 0.03) - 0.5), 0.1)
                    * step(abs(vFace.y - 0.015), 0.003) * step(hash3(vec3(n, vOwn, 3.0)), 0.25)
@@ -667,7 +665,7 @@ void MAIN()
         // Low down, among the other pipes, is shut in and dark; the tops
         // of the pipes higher up catch the light.
         float ao = mix(0.12, 1.0, smoothstep(0.0, 0.42, vHeight));
-        col = shadeIn(metal, hasCity > 0.5 ? CITY_PIPE_SHEEN : PIPE_SHEEN, N, V, dist, ao, 0.7);
+        col = shadeIn(metal, PIPE_SHEEN, N, V, dist, ao, 0.7);
         spill = 0.35 * metal * ao * max(dot(N, V), 0.0) * lit * pipeLight;
     }
 
