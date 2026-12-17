@@ -207,7 +207,7 @@ Item {
         // carrying straight on through a plain joint keeps its biome, and a
         // junction's chamber has that of the pipe leading into it.
         //   energy     the light cables, and the stations they end in
-        //   city       the buildings, with all that's on them
+        //   city       the buildings, with all that's on them, and the traffic
         //   pipeLight  how much the lining itself is lit, in pools (the
         //              city has lights of its own)
         //   mouth      the light where it opens into space
@@ -251,6 +251,10 @@ Item {
         // past the end of these lists are hidden.
         property var tubes: []
         property var hubs: []
+        // For each of tubes, how its traffic meets its ends (pipes.vert's
+        // traffic), and for a junction's arm the way in's frame there.
+        property var tubeTraffic: []
+        property var tubeTrafficUp: []
         property var origin: [0, 0, 0]
         property real shipAt: 0                // how far along the path the ship is, in whole lots
         readonly property real lotLength: wrapLength / 23 / cityAlong
@@ -549,6 +553,10 @@ Item {
                     if (i === hub.taken) next = way;
                     else hub.stubs.push(way);
                 }
+                // (For the traffic across it.)
+                hub.inCity = !!last.biome.city;
+                hub.inUp = last.endUp;
+                hub.next = next;
             } else {
                 next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
                 setBiome(next, last.biome);
@@ -615,6 +623,27 @@ Item {
             if (h.length > hubSlots) console.warn("cables: more junctions than slots:", h.length);
             tubes = t;
             hubs = h;
+            tubeTraffic = t.map(trafficEnds);
+            tubeTrafficUp = t.map((seg) => seg.startHub ? vec3(seg.startHub.inUp) : Qt.vector3d(0, 1, 0));
+        }
+
+        // How a city pipe's traffic meets its ends (pipes.vert's traffic):
+        // at its start and its end, U-turn (0, 4 in a junction), on to the
+        // next pipe (1), across a junction to a city (2: z which arm), out
+        // into space (3).
+        function trafficEnds(seg) {
+            const hubIn = seg.startHub, hubOut = seg.endHub;
+            const a = seg.fromSpace ? 3 : !hubIn ? 1 : seg.startArm === hubIn.taken && hubIn.inCity ? 2 : 0;
+            let b = 1, arm = 0;
+            if (seg.endKind === 0) b = 0;
+            else if (seg.endKind < 0) b = 3;
+            else if (hubOut) {
+                if (hubOut.next && hubOut.next.biome.city) {
+                    b = 2;
+                    arm = hubOut.taken;
+                } else b = 4;
+            }
+            return Qt.vector4d(a, b, arm, 0);
         }
 
         // Where the path is at distance D, absolute.
@@ -959,6 +988,8 @@ Item {
 
         // Energy pulses: how far they've moved, wrapped (double precision here).
         readonly property real flow: (flowSpeed * time) % wrapLength
+        // The traffic's clock (pipes.vert's traffic): half a unit a second, wrapped.
+        readonly property real trafficFlow: (0.5 * time) % wrapLength
 
         // ------------------------------------------------- the pulses' light
         // The pulse heads nearest the ship, as lights for the shaders (their
@@ -1329,6 +1360,37 @@ Item {
             }
         }
 
+        // A city pipe's traffic: for each car (NORMAL.y; trafficCars of
+        // them), three boxes (layer 20; NORMAL.z which; VERTEX = corner,
+        // face) that pipes.vert makes into a car or a truck and puts in its
+        // lane (or on its pad).
+        readonly property int trafficCars: 76
+        ProceduralMesh {
+            id: trafficBlock
+            Component.onCompleted: {
+                const pos = [], nrm = [], uv = [], uv1 = [], idx = [];
+                for (let car = 0; car < scene.trafficCars; car++) {
+                    for (let box = 0; box < 3; box++) {
+                        for (let face = 0; face < 5; face++) {
+                            const first = pos.length;
+                            for (let c = 0; c < 4; c++) {
+                                pos.push(Qt.vector3d(c, face, 0));
+                                nrm.push(Qt.vector3d(20, car, box));
+                                uv.push(Qt.vector2d(0, 0));
+                                uv1.push(Qt.vector2d(0, 0));
+                            }
+                            idx.push(first, first + 1, first + 2, first + 2, first + 1, first + 3);
+                        }
+                    }
+                }
+                positions = pos;
+                normals = nrm;
+                uv0s = uv;
+                uv1s = uv1;
+                indexes = idx;
+            }
+        }
+
         // The fittings of one row of lots round the wall (UV1.y: which lot):
         // for each, cityFittings boxes (layer 12; VERTEX = corner, face;
         // NORMAL.y which) that pipes.vert makes into what's on its building:
@@ -1603,6 +1665,9 @@ Item {
                             for (let j = 0; j <= 8; j++) put(r / 64, 0, j / 8 * 2 * Math.PI, 0, 1, 0, m, 0, 9);
                         quads(first, 64, 8);
                     }
+                    // A city opening's traffic to the others (space.vert): three
+                    // boxes to a car, eight cars to each of four routes.
+                    for (let n = 0; n < 96; n++) box(m, n, 10);
                 }
                 positions = pos;
                 normals = nrm;
@@ -1917,6 +1982,9 @@ Item {
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
+                        property vector4d traffic: scene.tubeTraffic[tube.index] ?? Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: scene.tubeTrafficUp[tube.index] ?? Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
@@ -1954,6 +2022,15 @@ Item {
                     geometry: ridersBlock
                     instancing: riderBlocks
                     materials: tubeLining
+                }
+
+                // Its traffic: from well ahead of the ship to past its end
+                // (where cars cross a junction or go out into space).
+                Model {
+                    visible: tube.t.biome.city && tube.shipIn > -32 && tube.shipIn < (tube.t.endKind === 0 ? 4 : tube.t.len + 5)
+                    geometry: trafficBlock
+                    instancing: oneBlock
+                    materials: tubeCity
                 }
 
                 // Its city, on the same blocks.
@@ -2027,6 +2104,9 @@ Item {
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
+                        property vector4d traffic: scene.tubeTraffic[tube.index] ?? Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: scene.tubeTrafficUp[tube.index] ?? Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
@@ -2122,6 +2202,9 @@ Item {
                         property real hasEnergy: tube.t.biome.energy ? 1 : 0
                         property real hasCity: tube.t.biome.city ? 1 : 0
                         property vector2d opens: tube.t.u.opens
+                        property vector4d traffic: scene.tubeTraffic[tube.index] ?? Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: scene.tubeTrafficUp[tube.index] ?? Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: tube.t.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
@@ -2284,6 +2367,9 @@ Item {
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
+                        property vector4d traffic: Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
@@ -2393,6 +2479,9 @@ Item {
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
+                        property vector4d traffic: Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount
@@ -2488,6 +2577,9 @@ Item {
                         property real hasEnergy: hub.h.biome.energy ? 1 : 0
                         property real hasCity: hub.h.biome.city ? 1 : 0
                         property vector2d opens: Qt.vector2d(0, 0)
+                        property vector4d traffic: Qt.vector4d(1, 1, 0, 0)
+                        property vector3d trafficUp: Qt.vector3d(0, 1, 0)
+                        property real trafficFlow: scene.trafficFlow
                         property real pipeLight: hub.h.biome.pipeLight
                         property real grimeBump: scene.grimeBump
                         property real grimeAmount: scene.grimeAmount

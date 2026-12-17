@@ -359,7 +359,9 @@ vec3 pulseLight(vec3 P, vec3 N)
 
 void MAIN()
 {
-    if (isHub > 0.5) {
+    bool car = vLayer > 19.5;        // traffic: it may be over a pipe's ends, or in a junction
+    if (car) {
+    } else if (isHub > 0.5) {
         // In a chamber: the small pipes stop short of the arms' openings
         // (their collars cover the ends), and buildings were placed clear.
         // A collar (and its fittings) is cut away where it reaches into
@@ -406,7 +408,29 @@ void MAIN()
     vec3 glow = vec3(0.0);
     vec3 spill = vec3(0.0);      // the surface, as lit by the city's own lights (see below)
     vec3 bright = vec3(0.0);     // the few lights that stay bright near the ship
-    if (vLayer > 11.5) {
+    if (car) {
+        // Traffic (pipes.vert's traffic): dark paint with a sheen, white
+        // headlights at the front, red tail lights behind, a lit stripe
+        // down a car's sides and amber markers along a truck's load. Their
+        // lights stay bright by the ship.
+        float truck = vKind.x, box = vKind.y, face = vPanel.w;
+        vec3 q = vPanel.xyz;
+        vec3 paint = mix(0.01, 0.03, vTone) * (truck > 0.5 ? vec3(0.5, 0.42, 0.38) : CITY_BODY * 2.0);
+        col = shadeIn(paint, CITY_SHEEN, N, V, dist, 1.0, 0.8);
+        bool cab = box < 0.5;                         // the body, or the truck's cab
+        bool back = truck > 0.5 ? box > 0.5 && box < 1.5 : cab;
+        vec2 lamp = vec2(abs(q.y) - 0.62, (q.z - 0.55) * 1.6);
+        float spot = 1.0 - smoothstep(0.16, 0.3, length(lamp));
+        if (face > 0.5 && face < 1.5 && cab) bright += vec3(1.0, 0.93, 0.8) * spot * 9.0;
+        if (face < 0.5 && back) bright += vec3(1.0, 0.07, 0.03) * (1.0 - smoothstep(0.2, 0.34, length(lamp))) * 5.0;
+        bool side = face > 1.5 && face < 3.5;
+        if (side && cab && truck < 0.5)
+            bright += mix(BLUE, GREEN, step(0.5, vTone)) * (1.0 - smoothstep(0.05, 0.12, abs(q.z - 0.62))) * 1.2;
+        if (side && back && truck > 0.5) {
+            float dotAt = length(vec2((fract(q.x * 2.0 + 0.5) - 0.5) * 2.2, (q.z - 0.82) * 6.0));
+            bright += vec3(1.0, 0.55, 0.12) * (1.0 - smoothstep(0.3, 0.55, dotAt)) * 2.5;
+        }
+    } else if (vLayer > 11.5) {
         // A building's fittings (pipes.vert's F_ kinds).
         float what = floor(vKind.x + 0.5), n = vKind.y;
         bool roof = vFace.z > 0.5;
@@ -678,7 +702,7 @@ void MAIN()
     // cable's cool light and not as olive or yellow; the blue ones on their
     // own colour. Among a city it's fainter, so the palette holds.)
     float grey = dot(litBase, vec3(0.3, 0.59, 0.11));
-    vec3 under = (litBase.r > litBase.b ? vec3(grey) : litBase) * (hasCity > 0.5 ? 0.6 : 1.0);
+    vec3 under = (litBase.r > litBase.b ? vec3(grey) : litBase) * (car ? 0.12 : hasCity > 0.5 ? 0.6 : 1.0);
     col += under * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Here and there the city's own lights spill over its buildings, in
     // pools, so their detail shows against the black between.

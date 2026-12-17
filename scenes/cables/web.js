@@ -49,6 +49,7 @@ const liningLayers = [
     { cellsAlong: 16, cellsRound: 24, sides: 6, fineSides: 6, fineRings: 9, pipes: 2 },
 ];
 const liningRings = 8, cityAlong = 8, cityRound = 18, blocksPerPipe = 10;
+const trafficCars = 76;   // Scene.qml's trafficCars
 const collarBuildings = 28, collarArcs = 12, collarFeeders = 8;
 const cityFittings = 92, wallFittings = 52, nearFittings = 28, nearWallFittings = 14;
 
@@ -74,8 +75,10 @@ const MATERIALS = {
     wall: [FOG, PIPE],
     pipes: [FOG, PIPE, {
         float: ["hubSeed", "nearFirst", "fineFirst", "blockFirst", "hasEnergy", "hasCity", "pipeLight", "grimeBump",
-                "grimeAmount", "cityLight"],
+                "grimeAmount", "cityLight", "trafficFlow"],
         vec2: ["opens"],
+        vec3: ["trafficUp"],
+        vec4: ["traffic"],
     }],
     space: [FOG, {
         float: ["isSky", "planetRadius", "planetSeed", "mouthLight", "starLight"],
@@ -296,6 +299,14 @@ function cityMesh() {
     return m;
 }
 
+// A city pipe's traffic: three boxes for each car (see Scene.qml).
+function trafficMesh() {
+    const m = meshBuilder();
+    for (let car = 0; car < trafficCars; car++)
+        for (let box = 0; box < 3; box++) boxFaces(m, 0, [20, car, box], [0, 0]);
+    return m;
+}
+
 // Fittings first .. first + count - 1 of one row of lots round the wall.
 function fittingsMesh(first, count) {
     const m = meshBuilder();
@@ -378,6 +389,9 @@ function planetMesh() {
                 for (let j = 0; j <= 8; j++) put(r / 64, 0, j / 8 * 2 * Math.PI, 0, 1, 0, k, 0, 9);
             quads(first, 64, 8);
         }
+        // A city opening's traffic to the others (space.vert): three
+        // boxes to a car, eight cars to each of four routes.
+        for (let n = 0; n < 96; n++) box(k, n, 10);
     }
     return m;
 }
@@ -536,7 +550,7 @@ export default function create(ctx) {
     // carrying straight on through a plain joint keeps its biome, and a
     // junction's chamber has that of the pipe leading into it.
     //   energy     the light cables, and the stations they end in
-    //   city       the buildings, with all that's on them
+    //   city       the buildings, with all that's on them, and the traffic
     //   pipeLight  how much the lining itself is lit, in pools (the
     //              city has lights of its own)
     //   mouth      the light where it opens into space
@@ -580,6 +594,10 @@ export default function create(ctx) {
     // past the end of these lists are hidden.
     let tubes = [];
     let hubs = [];
+    // For each of tubes, how its traffic meets its ends (pipes.vert's
+    // traffic), and for a junction's arm the way in's frame there.
+    let tubeTraffic = [];
+    let tubeTrafficUp = [];
     let origin = [0, 0, 0];
     let shipAt = 0;                // how far along the path the ship is, in whole lots
     const lotLength = wrapLength / 23 / cityAlong;
@@ -878,6 +896,10 @@ export default function create(ctx) {
                 if (i === hub.taken) next = way;
                 else hub.stubs.push(way);
             }
+            // (For the traffic across it.)
+            hub.inCity = !!last.biome.city;
+            hub.inUp = last.endUp;
+            hub.next = next;
         } else {
             next = makeSegment(r, last.p1, last.d1, last.endUp, null, -1, off, pickEnd(r));
             setBiome(next, last.biome);
@@ -944,6 +966,27 @@ export default function create(ctx) {
         if (h.length > hubSlots) console.warn("cables: more junctions than slots:", h.length);
         tubes = t;
         hubs = h;
+        tubeTraffic = t.map(trafficEnds);
+        tubeTrafficUp = t.map((seg) => seg.startHub ? vec3(seg.startHub.inUp) : qv3(0, 1, 0));
+    }
+
+    // How a city pipe's traffic meets its ends (pipes.vert's traffic):
+    // at its start and its end, U-turn (0, 4 in a junction), on to the
+    // next pipe (1), across a junction to a city (2: z which arm), out
+    // into space (3).
+    function trafficEnds(seg) {
+        const hubIn = seg.startHub, hubOut = seg.endHub;
+        const a = seg.fromSpace ? 3 : !hubIn ? 1 : seg.startArm === hubIn.taken && hubIn.inCity ? 2 : 0;
+        let b = 1, arm = 0;
+        if (seg.endKind === 0) b = 0;
+        else if (seg.endKind < 0) b = 3;
+        else if (hubOut) {
+            if (hubOut.next && hubOut.next.biome.city) {
+                b = 2;
+                arm = hubOut.taken;
+            } else b = 4;
+        }
+        return qv4(a, b, arm, 0);
     }
 
     // Where the path is at distance D, absolute.
@@ -1370,12 +1413,13 @@ export default function create(ctx) {
     const fineSmall = upload(liningMesh(true, [1, 2]), count(2));
     const riders = upload(ridersMesh(), count(3));
     const cityGeometry = upload(cityMesh(), count(blocksPerPipe));
+    const traffic = upload(trafficMesh(), count(1));
     const wallFittingsRow = upload(fittingsMesh(0, wallFittings), count(nearWallFittings));
     const roofFittingsRow = upload(fittingsMesh(wallFittings, cityFittings - wallFittings), count(nearFittings));
     const station = upload(stationMesh(), count(2));
     const collar = upload(collarMesh(), count(1));
     const planetGeometry = upload(planetMesh());
-    Object.entries({ grid, liningBase, liningSmall, fineBase, fineSmall, riders, cityGeometry, wallFittingsRow,
+    Object.entries({ grid, liningBase, liningSmall, fineBase, fineSmall, riders, cityGeometry, traffic, wallFittingsRow,
                      roofFittingsRow, station, collar, planetGeometry })
         .forEach(([name, m]) => { m.name = name; });
     const profile = { frames: 0, ms: {} };
@@ -1570,6 +1614,7 @@ export default function create(ctx) {
         return {
             tubeRadius, hubRadius, leadLen: lead,
             flow: (flowSpeed * time) % wrapLength,
+            trafficFlow: (0.5 * time) % wrapLength,
             fogDensity, fogColor, fogStart, fogRange, fogLight, fogWisps, fogNear, fogGlowNear, fogGlowFar,
             darkNear, darkFar, nearSurfaces, nearLights, brightLights, crush, pulsesA, pulsesB,
             grimeBump, grimeAmount, cityLight,
@@ -1590,6 +1635,8 @@ export default function create(ctx) {
             nearFirst: near.nearFirst, fineFirst: near.fineFirst, blockFirst: near.blockFirst,
             hasEnergy: t.biome.energy ? 1 : 0, hasCity: t.biome.city ? 1 : 0,
             opens: t.u.opens, pipeLight: t.biome.pipeLight,
+            traffic: tubeTraffic[tubes.indexOf(t)] || [1, 1, 0, 0],
+            trafficUp: tubeTrafficUp[tubes.indexOf(t)] || [0, 1, 0],
         };
     }
 
@@ -1607,6 +1654,7 @@ export default function create(ctx) {
             nearFirst: near.nearFirst, fineFirst: near.fineFirst, blockFirst: near.blockFirst,
             hasEnergy: h.biome.energy ? 1 : 0, hasCity: h.biome.city ? 1 : 0,
             opens: [0, 0], pipeLight: h.biome.pipeLight,
+            traffic: [1, 1, 0, 0], trafficUp: [0, 1, 0],
         };
     }
 
@@ -1709,6 +1757,7 @@ export default function create(ctx) {
             if (fineFirst >= 0) draw("pipes", u, fineBase, at);
             if (fineFirst >= 0 && !city) draw("pipes", u, fineSmall, at);
             if (fineFirst >= 0 && !city) draw("pipes", u, riders, at);
+            if (city && shipIn > -32 && shipIn < (t.endKind === 0 ? 4 : t.len + 5)) draw("pipes", u, traffic, at);
             if (inView && blocks > 0 && city) draw("pipes", u, cityGeometry, at, blocks);
             if (near && city) draw("pipes", u, wallFittingsRow, at);
             if (near && city) draw("pipes", u, roofFittingsRow, at);

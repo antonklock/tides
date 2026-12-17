@@ -260,7 +260,8 @@ void MAIN()
         // What goes down into an opening (its pipes, its rim and ducts)
         // goes black as it sinks below the ground.
         if ((vPart.x > 1.5 && vPart.x < 4.5)) sink = smoothstep(-0.45, 0.12, length(vPos) - planetRadius);
-        bool built = vPart.x > 4.5 && !cable;
+        bool car = vPart.x > 9.5;
+        bool built = vPart.x > 4.5 && !cable && !car;
         if (pipe) under = exp(6.0 * min(length(vPos) - planetRadius, 0.0));
         else if (rim) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
         float px = length(fwidth(vPos));
@@ -342,6 +343,23 @@ void MAIN()
             float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
             float ndv = abs(dot(N, dir));
             hot = tint * (0.3 + 0.7 * ndv) * (0.5 + 6.0 * pulse);
+        }
+        if (car) {
+            // Traffic (space.vert's routes): dark, with white headlights,
+            // red tail lights, a truck's amber markers.
+            float kind = mod(vPart.z, 2.0), b = floor(vPart.z / 2.0 + 0.01), face = vShape.w;
+            bool cab = b < 0.5, back = kind > 0.5 ? b > 0.5 && b < 1.5 : cab;
+            col = col * 0.3 + vec3(0.012, 0.016, 0.03) * (0.3 + max(dot(N, -dir), 0.0));
+            float lamp = length(vec2(abs(vShape.y) - 0.62, (vShape.z - 0.55) * 1.6));
+            if (face > 0.5 && face < 1.5 && cab) hot += vec3(1.0, 0.93, 0.8) * (1.0 - smoothstep(0.16, 0.3, lamp)) * 9.0;
+            if (face < 0.5 && back) hot += vec3(1.0, 0.07, 0.03) * (1.0 - smoothstep(0.2, 0.34, lamp)) * 5.0;
+            if (face > 1.5 && face < 2.5 && back && kind > 0.5)
+                hot += vec3(1.0, 0.55, 0.12) * (1.0 - smoothstep(0.3, 0.55, length(vec2((fract(vShape.x * 2.0 + 0.5) - 0.5) * 2.2, (vShape.z - 0.82) * 6.0)))) * 2.5;
+            // And a beacon on its roof, blinking, to show from above.
+            if (face > 3.5 && (kind > 0.5 ? b < 0.5 : b > 0.5 && b < 1.5))
+                hot += vec3(1.0, 0.6, 0.2) * (1.0 - smoothstep(0.25, 0.45, length(vShape.xy))) * step(fract(fogTime * 1.3 + vPart.y), 0.4) * 6.0;
+            // Black down an opening, as what else goes into it.
+            sink = smoothstep(-0.9, 0.0, length(vPos) - planetRadius);
         }
         if (built) {
             // Their own lights.
