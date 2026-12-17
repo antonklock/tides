@@ -6,7 +6,8 @@
 // vertex only knows its layer and which of its cell's pipes (NORMAL), its
 // cell (UV1: along within the block, round) and where on its tube it is
 // (UV0: ring 0..1, round 0..1). Each pipe draws the block blocksPerPipe
-// times along itself (INSTANCE_DATA.x: which). By the ship a finer mesh of
+// times along itself (INSTANCE_DATA.x: which, from blockFirst; Scene.qml
+// draws only those it needs). By the ship a finer mesh of
 // the same takes its place, and without a city small pipes ride on the
 // bigger ones (Scene.qml's ridersBlock).
 //
@@ -590,9 +591,10 @@ void MAIN()
     // chamber from its pole, with its own pattern (hubSeed).
     float b = INSTANCE_DATA.x;
     // The fine lining (NORMAL.z 1) is only drawn for two blocks by the
-    // ship, from fineFirst on, and what rides on it for three.
+    // ship, from fineFirst on, and what rides on it for three; the rest
+    // of the lining, and the city, for those a pipe needs, from blockFirst.
     bool fine = layer > 12.5 || (layer < 3.5 && NORMAL.z > 0.5);
-    if (fine) b += fineFirst;
+    b += fine ? fineFirst : blockFirst;
     float firstBlock = floor(sOffset / BLOCK);
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;

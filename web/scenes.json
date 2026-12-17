@@ -1,0 +1,5 @@
+[
+    { "name": "planet-ring", "script": true },
+    { "name": "ravine" },
+    { "name": "cables", "script": true }
+]

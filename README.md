@@ -36,6 +36,80 @@ The default scene is `planet-ring`.
 - **Hover** a planet-ring satellite for a box about a real spacecraft that
   went to Saturn. This works on the wallpaper too, over empty desktop.
 
+### Windows and macOS
+
+Quickshell only runs on Linux, but the scenes are plain Qt Quick, so
+`play.py` plays them in the same preview window anywhere Qt runs. It uses
+[PySide6](https://pypi.org/project/PySide6/), which brings Qt, Qt Quick 3D
+and the `qsb` shader compiler; Qt draws with Direct3D on Windows and Metal
+on macOS.
+
+```bash
+pip install PySide6
+python play.py [scene]     # default planet-ring
+python play.py --list
+```
+
+The keys are the preview's (click or **R**, **[** and **]**), plus **F**,
+**F11** or a double click for full screen and **Esc** to leave it or quit.
+Saving a scene's shader recompiles it and swaps it in, with compile errors
+shown in red; edits to QML files need a restart. `Player.qml` is the window.
+The other modes (splash, wallpaper, screensaver, login and lock screens)
+need Quickshell and stay Linux-only.
+
+### Web
+
+`web/` plays planet-ring, ravine and cables in a browser with WebGL 2,
+from the same shader files Qt uses. A 2D scene's `scene.frag` is loaded as
+it is and its Qt header rewritten into GLSL ES 3.00 at load time, keeping
+the line numbers. A scene's `web.js`, if it has one, is its `Scene.qml` for
+the web: its own uniforms, `roll()` and anything it draws on top
+(planet-ring's satellite boxes). Keep the two in step.
+
+cables' `web.js` draws the whole scene itself. Its network, camera and roll
+code is `Scene.qml`'s, as it is there; its meshes are the same
+ProceduralMesh builders; and its shaders (`wall.*`, `pipes.*`, `space.*`
+and `effect.frag`) are loaded unchanged, with a prelude standing in for Qt
+Quick 3D's built-in names (`VERTEX`, `INSTANCE_DATA`, `CAMERA_POSITION`,
+`FRAGCOLOR`, ...).
+
+After changing cables' `Scene.qml`, run:
+
+```bash
+python3 web/sync-cables.py          # --check: only say if web.js is behind
+```
+
+It copies the View3D's code (tweaks, biomes, space, network, camera, roll,
+sway) into `web.js` again, between its two marker lines, and says which
+material properties or meshes `web.js` doesn't know yet. Those it can't do
+itself: a new material property goes into `MATERIALS` in `web.js`, and a
+new mesh or Model into its builders and `render()`. As in Qt, the view is
+drawn with 4x MSAA into a layer with the cockpit on top, and the glow and
+grain read its mipmaps.
+
+Serve the repository root (the page reads `../scenes/`) and open `web/`:
+
+```bash
+python3 -m http.server 8000     # then http://localhost:8000/web/
+```
+
+The keys are the preview's (click or **R**, **[** and **]**), plus **F** or a
+double click for full screen; on a touch screen, tap for a new roll and
+swipe sideways to switch. The scene is in the address (`web/#ravine`), and
+`?seed=123&t=40` holds a still frame, for comparing with Qt. Served from
+localhost, a saved shader is reloaded within a second, with compile errors
+in red. The scenes are listed in `web/scenes.json`, with `"script": true`
+for one that has a `web.js`. ribbons isn't on the web yet.
+
+cables is as heavy in a browser as in Qt: it wants a real GPU, and on a
+weak one the page can stop responding. To see where the time goes, add
+`?profile` (each part of the view timed, logged to the console every ten
+frames; `?profile=vertex` draws into a few pixels, leaving roughly the
+vertex shaders' share) and `?skip=wallFittingsRow,liningSmall` to leave meshes out
+(by their names in `web.js`'s `render()`) and see what they add. Its `hash11` (in `pipes.frag`) is a
+sine hash, so some colours (which of the six light cables is bluer or
+greener) differ from GPU to GPU, in Qt as well as on the web.
+
 ### Login screen (greetd)
 
 `Greeter.qml` is a full login screen for [greetd](https://sr.ht/~kennylevinsen/greetd/):
@@ -124,6 +198,10 @@ Re-run these after changing the scene; the greeter only sees the installed copy.
 
 ```
 tides            the command (symlink it into your PATH)
+play.py          plays the scenes without Quickshell (Windows, macOS)
+Player.qml       play.py's window
+web/             the scenes in a browser (WebGL 2); sync-cables.py
+                 brings cables' web.js in step with its Scene.qml
 shell.qml        runner: windows, modes, hot reload, keys
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 SceneClock.qml   the clock both of these run scenes on
@@ -133,6 +211,7 @@ scenes/<name>/
   scene.frag     the shader
   Scene.qml      a ShaderEffect: the shared uniforms, the scene's own
                  uniforms, and roll() for its random values
+  web.js         the same for the web page, if the scene needs more than a seed
 template/        copied by `tides new`
 plasma/main.qml  Plasma wallpaper wrapper used by `tides plasma`
 ```

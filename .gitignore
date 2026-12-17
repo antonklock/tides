@@ -1,2 +1,3 @@
 *.qsb
 dist/
+__pycache__/

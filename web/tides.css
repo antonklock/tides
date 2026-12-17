@@ -1,0 +1,62 @@
+html, body {
+    margin: 0;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+}
+
+#view, #overlay {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+
+#view {
+    display: block;
+    touch-action: manipulation;
+}
+
+/* Scenes draw their own overlay (planet-ring's callout); it never takes
+   the pointer, so hovering and clicks reach the view. */
+#overlay {
+    pointer-events: none;
+    overflow: hidden;
+}
+
+#hint {
+    position: fixed;
+    left: 14px;
+    bottom: 14px;
+    color: #8a9199;
+    font: 12px monospace;
+    white-space: pre;
+    opacity: 0;
+    pointer-events: none;
+}
+
+#hint.shown {
+    opacity: 1;
+    transition: opacity 0.2s;
+}
+
+#hint.fading {
+    opacity: 0;
+    transition: opacity 0.8s;
+}
+
+#error {
+    position: fixed;
+    left: 16px;
+    right: 16px;
+    top: 16px;
+    margin: 0;
+    color: #ff6b6b;
+    font: 13px monospace;
+    white-space: pre-wrap;
+    pointer-events: none;
+}
+
+#error:empty {
+    display: none;
+}
