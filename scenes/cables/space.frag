@@ -124,14 +124,14 @@ vec3 pipeGrime(inout vec3 N, float px)
     vec3 g = (0.22 * big.xyz + 0.30 * mid.xyz + 0.28 * fine.xyz) * 2.6 * mix(0.6, 1.0, caked);
     g -= N * dot(N, g);
     N = normalize(N - g);
-    float rust = clamp(0.6 * fract(vShape.z * 7.3) + 1.2 * (big.w - 0.5) + 0.6 * (mid.w - 0.5), 0.0, 1.0);
-    vec3 paint = mix(mix(OXBLOOD, DEEP_RUST * 1.25, rust), SOOT * 0.6, 0.95 * caked) * (0.75 + 0.5 * fine.w);
+    float rust = smoothstep(0.3, 0.7, 0.4 * fract(vShape.z * 7.3) + 1.4 * (big.w - 0.5) + 0.7 * (mid.w - 0.5) + 0.3);
+    vec3 paint = mix(mix(OXBLOOD * 0.55, DEEP_RUST * 2.2, rust), SOOT * 0.2, 0.97 * caked) * (0.65 + 0.7 * fine.w);
     // Bolts round each flange (see the lengths in MAIN), more on a wider pipe.
     float by = (0.5 - abs(fract(vPart.z / 0.62) - 0.5)) * 0.62, n = floor(r * 160.0) + 6.0;
     vec2 bq = vec2((fract(a / 6.2831853 * n) - 0.5) * 6.2831853 * r / n, by - 0.024);
     float bolt = (1.0 - smoothstep(0.0035, 0.006, length(bq))) * (1.0 - smoothstep(0.003, 0.009, px));
     paint = mix(paint, vec3(0.36, 0.2, 0.15), bolt);
-    return paint / 0.24;
+    return paint / 0.42;
 }
 
 // One star at most in each cell of a grid on a cube round the ship, N cells

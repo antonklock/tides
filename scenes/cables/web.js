@@ -478,8 +478,8 @@ export default function create(ctx) {
     // spin so that at the middle of each turn (a bend in a pipe, or the way
     // it takes through a junction) the inside of the turn is straight above
     // or below it, so it pitches up or down round it like a ship turning on
-    // its thrusters, and slows its spin through the turn (turnHold) to keep
-    // the pitch clean. Now and then it eases to a stop in a turn and spins
+    // its thrusters (up, mostly: see planRoll), and slows its spin through
+    // the turn (turnHold) to keep the pitch clean. Now and then it eases to a stop in a turn and spins
     // back the other way (reverseChance per turn, at least two turns
     // apart, never into a flair). It only ever moves forward along the centre line,
     // never off it.
@@ -487,6 +487,8 @@ export default function create(ctx) {
     let rollVariation = 0.5;
     let turnHold = 0.35;           // spin through a turn's middle, against its pace (0 stops)
     let reverseChance = 0.2;
+    let maxPitchRate = 0.9;        // it rolls up to this fast (rad/s) to pitch up round a turn
+    let pitchDownChance = 0.1;     // a turn it pitches down round even so
     let minBend = 8;               // degrees: gentler bends aren't lined up for
     let maxRollRate = 0.5;         // nor bends it would have to roll faster than this
                                            // (on average, rad/s) to line up for in time
@@ -1161,12 +1163,14 @@ export default function create(ctx) {
     // carried-along up vector towards right), hold: slowed there }. The
     // first is wherever the ship is when the network is (re)built.
     //
-    // Each turn's key is the roll that puts its inside straight above or
-    // below the ship (any multiple of pi apart), and of those the one on
-    // ahead in the spin direction that's nearest what spinning at rollPace
-    // since the last key would give: so it always spins the same way, at
-    // about its own pace, and hits every turn lined up. A flair adds a
-    // half turn more. A bend it would have to roll faster than maxRollRate
+    // Each turn's key is the roll that puts its inside straight above the
+    // ship (so it pitches up round it), and of those the one on ahead in
+    // the spin direction that's nearest what spinning at rollPace since
+    // the last key would give: so it spins the same way, at about its own
+    // pace, and hits every turn lined up. Where that would mean rolling
+    // faster than maxPitchRate it rolls back the other way to it instead
+    // if that's quick enough, or else puts the inside below (pitching
+    // down). A flair adds a half turn more, and comes out pitching down. A bend it would have to roll faster than maxRollRate
     // to make is let go by (and so, if a junction needs more time, is the
     // bend before it). Where there's no turn for a long way, plain keys
     // keep it spinning at its pace.
@@ -1210,17 +1214,44 @@ export default function create(ctx) {
             if (next.turn.reverse === undefined)
                 next.turn.reverse = !next.turn.extraRoll && net.sinceReverse >= 2
                                     && net.rk() < reverseChance;
-            const kdir = next.turn.reverse ? -dir : dir;
-            // Ahead of the last key, the way it spins, by 0 .. pi.
-            const step0 = posMod(kdir * (target - last.roll), Math.PI);
+            if (next.turn.reverse0 === undefined) next.turn.reverse0 = next.turn.reverse;
+            let kdir = next.turn.reverse0 ? -dir : dir;
+            const dt = (next.at - last.at) / speed;
             const want = paceStep(next.at);
-            let k = Math.max(0, Math.round((want - step0) / Math.PI));
-            if (next.turn.extraRoll) k += 1;
-            // Steady: it stays as it is (but for its extra half roll).
-            if (next.turn.steady) k = (step0 > Math.PI / 2 ? -1 : 0) + (next.turn.extraRoll ? 1 : 0);
-            const step = step0 + k * Math.PI;
-            const rate = step / ((next.at - last.at) / speed);
-            if (rate > (next.turn.extraRoll ? maxFlairRate : maxRollRate)) {
+            let step, limit = maxRollRate;
+            if (next.turn.steady || next.turn.extraRoll) {
+                // Ahead of the last key, the way it spins, by 0 .. pi.
+                const step0 = posMod(kdir * (target - last.roll), Math.PI);
+                let k = Math.max(0, Math.round((want - step0) / Math.PI));
+                if (next.turn.extraRoll) k += 1;
+                // Steady: it stays as it is (but for its extra half roll).
+                if (next.turn.steady) k = (step0 > Math.PI / 2 ? -1 : 0) + (next.turn.extraRoll ? 1 : 0);
+                step = step0 + k * Math.PI;
+                if (next.turn.extraRoll) limit = maxFlairRate;
+            } else {
+                // Mostly it pitches up round a turn (its inside overhead):
+                // on round the way it spins if it can make it in time,
+                // else back the other way (a reverse) if that's near,
+                // else it pitches down. Now and then (pitchDownChance)
+                // it pitches down anyway.
+                if (next.turn.down === undefined) next.turn.down = net.rk() < pitchDownChance;
+                const ahead = (a) => {
+                    const s0 = posMod(kdir * (a - last.roll), 2 * Math.PI);
+                    return s0 + Math.max(0, Math.round((want - s0) / (2 * Math.PI))) * 2 * Math.PI;
+                };
+                const up = ahead(target), down = ahead(target + Math.PI);
+                const back = posMod(-kdir * (target - last.roll), 2 * Math.PI);
+                const okUp = up / dt <= maxPitchRate, okDown = down / dt <= maxRollRate;
+                const okBack = net.sinceReverse >= 1 && back / dt <= maxPitchRate;
+                if (next.turn.down && okDown) step = down;
+                else if (okUp) { step = up; limit = maxPitchRate; }
+                else if (okBack) { kdir = -kdir; step = back; limit = maxPitchRate; }
+                else if (okDown || down < up) step = down;
+                else { step = up; limit = maxPitchRate; }
+            }
+            next.turn.reverse = kdir !== dir;
+            const rate = step / dt;
+            if (rate > limit) {
                 // Too quick. A bend: let it go by. A junction (always lined
                 // up for): let the bend before it go by instead, for more
                 // time; failing that drop its flair; failing that, roll
