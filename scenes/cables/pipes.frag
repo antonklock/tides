@@ -31,6 +31,14 @@ const vec3 UMBER = vec3(0.40, 0.205, 0.095);
 const vec3 RUST  = vec3(0.60, 0.235, 0.070);
 const vec3 SOOT  = vec3(0.085, 0.055, 0.040);
 const vec3 PIPE_SHEEN = vec3(0.62, 0.58, 0.52);
+// Among a city (hasCity) the palette is tighter: the buildings a blue so
+// deep it's nearly black, with a darker rim, and the pipes deep red rust.
+const vec3 CITY_BODY  = vec3(0.03, 0.07, 0.42) * 0.6;
+const vec3 CITY_SHEEN = vec3(0.10, 0.26, 0.70);
+const vec3 OXBLOOD    = vec3(0.30, 0.050, 0.030);
+const vec3 DEEP_RUST  = vec3(0.46, 0.090, 0.035);
+const vec3 CITY_PIPE_SHEEN = vec3(0.46, 0.26, 0.20);
+vec3 body() { return hasCity > 0.5 ? CITY_BODY : BODY; }
 
 // The light: far ahead down the pipe, shining back at the ship, so what
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
@@ -54,7 +62,7 @@ vec3 shadeIn(vec3 base, vec3 sheen, vec3 N, vec3 V, float dist, float ao, float 
 }
 vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
-    return shadeIn(base, SHEEN, N, V, dist, ao, rimK);
+    return shadeIn(base, hasCity > 0.5 ? CITY_SHEEN : SHEEN, N, V, dist, ao, rimK);
 }
 const float PULSE_SPACING = 8.0;                 // divides Scene.qml's wrapLength
 // How bright a pulse gets at its head, over white: the layer keeps light
@@ -261,7 +269,8 @@ vec3 grime(inout vec3 N, float tone, float px, out float lit)
     vec3 smooth_ = N;
     N = normalize(N - g);
     lit = clamp(1.0 + 1.3 * dot(N - smooth_, normalize(CAMERA_DIRECTION)), 0.3, 1.8);
-    vec3 paint = mix(UMBER, RUST, clamp(0.75 * fract(tone * 7.3) + 0.9 * (mid.w - 0.5), 0.0, 1.0));
+    float rust = clamp(0.75 * fract(tone * 7.3) + 0.9 * (mid.w - 0.5), 0.0, 1.0);
+    vec3 paint = hasCity > 0.5 ? mix(OXBLOOD, DEEP_RUST, rust) : mix(UMBER, RUST, rust);
     return mix(paint, SOOT, grimeAmount * caked) * (0.8 + 0.4 * fine.w);
 }
 
@@ -403,7 +412,7 @@ void MAIN()
         // A building's fittings (pipes.vert's F_ kinds).
         float what = floor(vKind.x + 0.5), n = vKind.y;
         bool roof = vFace.z > 0.5;
-        vec3 metal = mix(0.006, 0.024, vTone) * BODY;
+        vec3 metal = mix(0.006, 0.024, vTone) * body();
         float ao = mix(0.2, 1.0, smoothstep(0.1, 0.45, vHeight));
         float dot_ = 0.0007 * dist;   // about a pixel, seen square on: small lights are at least this
         vec3 warm = vec3(1.0, 0.72, 0.42), cool = mix(BLUE, GREEN, 0.4);
@@ -450,7 +459,7 @@ void MAIN()
         }
         col = shade(metal, N, V, dist, ao, roof ? 0.2 : 0.6);
         // No brighter than the walls they're on, whatever their own shade.
-        spill = 0.35 * mix(0.007, 0.015, vTone) * BODY * ao * (0.1 + 0.9 * max(dot(N, V), 0.0));
+        spill = 0.35 * mix(0.007, 0.015, vTone) * body() * ao * (0.1 + 0.9 * max(dot(N, V), 0.0));
         if (what < 0.5) {
             // Boxes show by their edges, not by being brighter.
             float e = roof ? min(vPanel.z - abs(vPanel.x), vPanel.w - abs(vPanel.y))
@@ -475,7 +484,7 @@ void MAIN()
         vec3 tint = mix(BLUE, GREEN, hash11(c + 7.0));
         float ph = fract((vFlowS - flow) / PULSE_SPACING + pulseOffset(c));
         float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
-        vec3 metal = mix(0.004, 0.015, vTone) * BODY;
+        vec3 metal = mix(0.004, 0.015, vTone) * body();
         float ao = mix(0.25, 1.0, smoothstep(0.15, 0.45, vHeight));
         if (sub < 0.5) {
             // Boxes: bevelled, laid with small pipes.
@@ -519,8 +528,8 @@ void MAIN()
         N = pipesBump(N, vFace.xy, 0.012, 11.0 + vOwn, PIPES_FADE(0.012));
         bool building = vLayer > 5.5 && vLayer < 6.5;
         float lit = 1.0;
-        vec3 metal = mix(0.003, 0.014, vTone) * (building ? BODY : grime(N, vTone, px, lit));
-        col = shadeIn(metal, building ? SHEEN : PIPE_SHEEN, N, V, dist, 1.0, 0.5);
+        vec3 metal = mix(0.003, 0.014, vTone) * (building ? body() : grime(N, vTone, px, lit));
+        col = shadeIn(metal, building ? (hasCity > 0.5 ? CITY_SHEEN : SHEEN) : (hasCity > 0.5 ? CITY_PIPE_SHEEN : PIPE_SHEEN), N, V, dist, 1.0, 0.5);
         float n = floor(vFace.x / 0.03);
         float lamp = step(abs(fract(vFace.x / 0.03) - 0.5), 0.1)
                    * step(abs(vFace.y - 0.015), 0.003) * step(hash3(vec3(n, vOwn, 3.0)), 0.25)
@@ -543,7 +552,7 @@ void MAIN()
         float kind = floor(vKind.x + 0.5), part = vKind.y;
         bool lathe = part > 7.5;
         bool roof = vFace.z > 0.5 && !lathe;
-        vec3 metal = mix(0.005, 0.017, vTone) * BODY;
+        vec3 metal = mix(0.005, 0.017, vTone) * body();
         float ao = mix(0.2, 1.0, smoothstep(0.1, 0.45, vHeight));
         bool windows = kind == K_TOWER || kind == K_LOW;
         if (!lathe) {
@@ -658,7 +667,7 @@ void MAIN()
         // Low down, among the other pipes, is shut in and dark; the tops
         // of the pipes higher up catch the light.
         float ao = mix(0.12, 1.0, smoothstep(0.0, 0.42, vHeight));
-        col = shadeIn(metal, PIPE_SHEEN, N, V, dist, ao, 0.7);
+        col = shadeIn(metal, hasCity > 0.5 ? CITY_PIPE_SHEEN : PIPE_SHEEN, N, V, dist, ao, 0.7);
         spill = 0.35 * metal * ao * max(dot(N, V), 0.0) * lit * pipeLight;
     }
 
@@ -667,7 +676,12 @@ void MAIN()
     col *= exp(-dist * fogDensity) * mix(nearSurfaces, 1.0, lights);
     glow *= exp(-dist * fogDensity * 0.7) * mix(nearLights, 1.0, lights);
     // The pulses light what's round them, however near the ship.
-    col += litBase * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
+    // (Warm surfaces, rust and copper, catch it greyed, so it reads as the
+    // cable's cool light and not as olive or yellow; the blue ones on their
+    // own colour. Among a city it's fainter, so the palette holds.)
+    float grey = dot(litBase, vec3(0.3, 0.59, 0.11));
+    vec3 under = (litBase.r > litBase.b ? vec3(grey) : litBase) * (hasCity > 0.5 ? 0.6 : 1.0);
+    col += under * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Here and there the city's own lights spill over its buildings, in
     // pools, so their detail shows against the black between.
     if (cityLight > 0.0 && spill.b > 0.0) {
