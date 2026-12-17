@@ -4,7 +4,8 @@
 //
 // The glow: the picture blurred at several sizes (from its mipmaps), in
 // linear light, so the lights spread far and the dim surfaces hardly at
-// all, added back on.
+// all, added back on. The picture keeps light past white (a half-float
+// layer), so the brightest lights, the pulses, glow widest.
 //
 // The grain: new each frame,
 // soft, a little clumped (two sizes of noise mixed), strongest in the
@@ -72,8 +73,12 @@ void main()
         // Only what's properly lit glows: a faint veil would grey the blacks.
         float lit = max(b.r, max(b.g, b.b));
         b *= max(lit - 0.012, 0.0) / max(lit, 1e-5);
-        vec3 lin = pow(src.rgb, vec3(2.2)) + glow * b;
-        src.rgb = pow(lin, vec3(1.0 / 2.2));
+        vec3 lin = pow(max(src.rgb, 0.0), vec3(2.2)) + glow * b;
+        // Light past white (the layer keeps it) burns out to white, as on
+        // film: what's over spills into the other channels.
+        float peak = max(lin.r, max(lin.g, lin.b));
+        lin += 0.4 * max(peak - 1.0, 0.0);
+        src.rgb = pow(min(lin, vec3(1.0)), vec3(1.0 / 2.2));
     }
     vec2 px = qt_TexCoord0 * resolution;
     float f = floor(time * 24.0);       // a new frame of grain 24 times a second

@@ -48,8 +48,14 @@ const vec3 SHEEN = vec3(0.42, 0.78, 1.0);
 // faces away from it is lit and edges catch a pale blue rim (fresnel),
 // brighter where they face the light. A little fill keeps the rest from
 // going quite black: mostly it's black and highlights. base: the surface's colour; ao: how shut in it is.
+// What shade() last lit, for the pulses' light (pulseLight), added after
+// the dark near the ship.
+vec3 litBase = vec3(0.0);
+vec3 litN = vec3(0.0, 0.0, 1.0);
 vec3 shade(vec3 base, vec3 N, vec3 V, float dist, float ao, float rimK)
 {
+    litBase = base * ao;
+    litN = N;
     vec3 L = normalize(CAMERA_DIRECTION);
     float nl = dot(N, L);
     float key = max(nl, 0.0);
@@ -91,6 +97,31 @@ bool inJunction(vec3 p, vec4 hub, vec4 a0, vec4 a1, vec4 a2, vec4 a3, vec4 a4, f
 float hash11(float x)
 {
     return fract(sin(x * 127.1 + 311.7) * 43758.5453);
+}
+
+// The pulses' own light on what's round them: the heads nearest the ship
+// (Scene.qml's pulseLights), a column each of pulsesA and pulsesB: where,
+// and in w which cable plus how strong (0: none). Lit from close by, it
+// falls off fast, wrapping a little round what faces away.
+const float PULSE_LIGHT = 40.0;     // how bright, on a surface's own colour
+const float PULSE_POOL = 0.5;       // how far it reaches before falling away (units)
+float pulseOffset(float c) { return fract(c * 0.381966 + 0.2); }
+vec3 pulseLight(vec3 P, vec3 N)
+{
+    vec3 sum = vec3(0.0);
+    if (pulsesA[0].w <= 0.0) return sum;       // nearest first: none at all
+    for (int i = 0; i < 8; i++) {
+        vec4 L = i < 4 ? pulsesA[i] : pulsesB[i - 4];
+        float k = fract(L.w);
+        if (k <= 0.0) break;
+        vec3 d = L.xyz - P;
+        float r2 = dot(d, d);
+        float nl = 0.25 + 0.75 * max(dot(N, d) * inversesqrt(r2 + 1e-6), 0.0);
+        float q = 1.0 / (1.0 + r2 / (PULSE_POOL * PULSE_POOL));
+        float fall = q * q * (1.0 - smoothstep(2.5, 3.5, sqrt(r2)));
+        sum += mix(BLUE, GREEN, hash11(floor(L.w) + 7.0)) * k * nl * fall;
+    }
+    return sum * PULSE_LIGHT;
 }
 
 // Hash of whole-numbered coordinates, 0-1 ("hash without sine": stays
@@ -341,6 +372,8 @@ void MAIN()
     float lights = smoothstep(darkNear, darkFar, dist);
     col *= exp(-dist * fogDensity) * mix(nearSurfaces, 1.0, lights);
     glow *= exp(-dist * fogDensity * 0.7) * mix(nearLights, 1.0, lights);
+    // The pulses light what's round them, however near the ship.
+    col += litBase * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Fog: clear near the ship, then everything, lights too, sinks into
     // it (see volumetricFog).
     col = volumetricFog(col + glow, -V, dist);
