@@ -295,6 +295,7 @@ void MAIN()
                                mouth6, mouth7, mouth8, mouth9, mouth10, mouth11);
     vec3 col = vec3(0.0), hot = vec3(0.0);      // hot: lights that may go past white
     float sink = 1.0;                           // down an opening: black, haze and fog and all
+    float inPipe = 0.0;                         // (but not seen from inside its pipe)
     if (isSky > 0.5) {
         float px = length(fwidth(dir)) * 0.7071;
         // More of them in some parts than in others.
@@ -320,6 +321,7 @@ void MAIN()
         if (pipe) under = exp(6.0 * min(length(vPos) - planetRadius, 0.0));
         else if (rim) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
         float px = length(fwidth(vPos));
+        vec3 smoothN = N;
         vec3 paint = pipe ? pipeGrime(N, px) : vec3(1.0);
         for (int i = 0; i < 12; i++) {
             vec4 m = mouths[i];
@@ -432,6 +434,25 @@ void MAIN()
             vec4 m = mouths[int(k)];
             col += builtLights(w - 100.0 * k, vShape, N, m.xyz, tintOf(m.w), px, fogTime) * mouthLight;
         }
+        // But from inside a pipe (the ship not yet out, or back in), what's
+        // gone down into it is part of that pipe: lit as its own lining is
+        // (pipes.frag's shadeIn: by the light ahead, a dark red sheen on
+        // its edges), and in its fog, not black on top of it.
+        float camUp = length(CAMERA_POSITION - planet.xyz) - planetRadius;
+        inPipe = 1.0 - smoothstep(-0.4, 0.8, camUp);
+        if (inPipe > 0.0 && sink < 1.0) {
+            float tone = vPart.y;
+            vec3 base = pipe ? mix(0.004, 0.020, clamp(tone, 0.0, 1.0)) * 0.42 * paint
+                      : car ? vec3(0.003)
+                      : mix(0.004, 0.014, clamp(tone, 0.0, 1.0)) * vec3(0.6, 0.5, 0.45);
+            // (Its smooth shape: the grime's relief is too fine to light from in here.)
+            float key = max(dot(smoothN, normalize(CAMERA_DIRECTION)), 0.0);
+            float fres = pow(1.0 - max(dot(smoothN, -dir), 0.0), 6.0);
+            float near = 1.0 / (1.0 + 0.05 * dist * dist);
+            vec3 lining = base * (0.001 + 0.25 * key * near)
+                        + vec3(0.46, 0.26, 0.20) * fres * 0.2 * key * (0.25 + 0.75 * near);
+            col = mix(col, lining, inPipe * (1.0 - sink));
+        }
     }
 
     // Near the ship it's darker, as in the pipes.
@@ -452,6 +473,6 @@ void MAIN()
         col += tintOf(m.w) * mouthLight * 0.015 * lit / (dot(q, q) - max(mid, 0.0) * mid + 0.8) * smoothstep(0.0, 3.0, up);
     }
 
-    col = volumetricFog(col + hot, dir, dist) * sink;
+    col = volumetricFog(col + hot, dir, dist) * mix(sink, 1.0, inPipe);
     FRAGCOLOR = vec4(pow(clamp(col * intro, 0.0, dot(hot, hot) > 0.0 ? 64.0 : 1.0), vec3(1.0 / 2.2)), 1.0);
 }
