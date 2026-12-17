@@ -229,7 +229,7 @@ vec3 pipeAt(float t, vec4 rnd, float angle, float start, float deep, float r, ve
 // drop into another opening; and back, half the routes the other way.
 // UV0.y: which box, three to a car, ROUTE_CARS cars to each of ROUTES routes.
 const float ROUTES = 4.0, ROUTE_CARS = 8.0;
-const float ROUTE_SCALE = 2.2;      // the cars, larger than in the pipes, to show from up here
+const float ROUTE_SCALE = 0.55;     // the cars, a little larger than in the pipes, to show from up here
 
 // Box b of a car (kind 0) or truck (1), as pipes.vert's carBox.
 void carBox(float kind, float b, out vec2 c, out vec3 hw)

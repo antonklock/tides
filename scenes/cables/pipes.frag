@@ -409,14 +409,14 @@ void MAIN()
     vec3 spill = vec3(0.0);      // the surface, as lit by the city's own lights (see below)
     vec3 bright = vec3(0.0);     // the few lights that stay bright near the ship
     if (car) {
-        // Traffic (pipes.vert's traffic): dark paint with a sheen, white
+        // Traffic (pipes.vert's traffic): near-black paint, white
         // headlights at the front, red tail lights behind, a lit stripe
         // down a car's sides and amber markers along a truck's load. Their
         // lights stay bright by the ship.
         float truck = vKind.x, box = vKind.y, face = vPanel.w;
         vec3 q = vPanel.xyz;
-        vec3 paint = mix(0.01, 0.03, vTone) * (truck > 0.5 ? vec3(0.5, 0.42, 0.38) : CITY_BODY * 2.0);
-        col = shadeIn(paint, CITY_SHEEN, N, V, dist, 1.0, 0.8);
+        vec3 paint = mix(0.002, 0.005, vTone) * vec3(1.0, 0.96, 0.92);   // almost black
+        col = shadeIn(paint, CITY_SHEEN, N, V, dist, 1.0, 0.15);
         bool cab = box < 0.5;                         // the body, or the truck's cab
         bool back = truck > 0.5 ? box > 0.5 && box < 1.5 : cab;
         vec2 lamp = vec2(abs(q.y) - 0.62, (q.z - 0.55) * 1.6);
@@ -702,7 +702,7 @@ void MAIN()
     // cable's cool light and not as olive or yellow; the blue ones on their
     // own colour. Among a city it's fainter, so the palette holds.)
     float grey = dot(litBase, vec3(0.3, 0.59, 0.11));
-    vec3 under = (litBase.r > litBase.b ? vec3(grey) : litBase) * (car ? 0.12 : hasCity > 0.5 ? 0.6 : 1.0);
+    vec3 under = (litBase.r > litBase.b ? vec3(grey) : litBase) * (car ? 0.03 : hasCity > 0.5 ? 0.6 : 1.0);
     col += under * pulseLight(vWorld, litN) * exp(-dist * fogDensity * 0.5);
     // Here and there the city's own lights spill over its buildings, in
     // pools, so their detail shows against the black between.

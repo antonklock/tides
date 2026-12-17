@@ -349,7 +349,7 @@ void MAIN()
             // red tail lights, a truck's amber markers.
             float kind = mod(vPart.z, 2.0), b = floor(vPart.z / 2.0 + 0.01), face = vShape.w;
             bool cab = b < 0.5, back = kind > 0.5 ? b > 0.5 && b < 1.5 : cab;
-            col = col * 0.3 + vec3(0.012, 0.016, 0.03) * (0.3 + max(dot(N, -dir), 0.0));
+            col = col * 0.05 + vec3(0.003, 0.003, 0.0028) * (0.3 + max(dot(N, -dir), 0.0));
             float lamp = length(vec2(abs(vShape.y) - 0.62, (vShape.z - 0.55) * 1.6));
             if (face > 0.5 && face < 1.5 && cab) hot += vec3(1.0, 0.93, 0.8) * (1.0 - smoothstep(0.16, 0.3, lamp)) * 9.0;
             if (face < 0.5 && back) hot += vec3(1.0, 0.07, 0.03) * (1.0 - smoothstep(0.2, 0.34, lamp)) * 5.0;
