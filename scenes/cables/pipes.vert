@@ -36,6 +36,10 @@
 // walls, and their roofs carry plant and antennas, the tallest of them held
 // up by cables or standing on a lattice tower.
 //
+// A city's pipes have traffic (layer 20, Scene.qml's trafficBlock): small
+// flying cars and trucks in lanes round the middle, and some hopping from
+// roof to roof (see traffic).
+//
 // A junction's chamber (isHub = 1) gets the same, on its sphere: there
 // "along" runs from the pole where the way in arrives (arm 0) round to the
 // far side, and "round" is the angle about that, so the cells close up
@@ -581,6 +585,225 @@ vec3 riderAt(float kind, float n, Piece p, float s0, float u, float j, float i, 
     return C + (r + rho * (0.85 - 2.2 * deep)) * outw;
 }
 
+// ---- Traffic (layer 20, Scene.qml's trafficBlock): small flying cars and
+// trucks in a city's pipes. Most keep to six lanes round the middle, where
+// the ship flies, three each way, a pair of lanes (one each way) to a
+// speed: trucks slow, cars faster. Each lane is one stream along the whole
+// path (a car every LANE_GAP of the path's distance, flowing), so a car
+// carries on from pipe to pipe; a pipe draws LANE_SLOTS of each lane,
+// from LANE_FIRST before its start. How a pipe's ends treat them is
+// traffic's (Scene.qml's tubeTraffic): x at its start, y at its end:
+//   0  a U-turn: a car swings round into its pair's other lane, in an arch
+//      (the two streams meet every half LANE_GAP, so each car ahead takes
+//      the place of one coming back). At a dead end; and in a junction
+//      where the way on (or in) isn't a city.
+//   1  a plain joint: the next pipe takes it over.
+//   2  a junction to a city on the other side: across the chamber, in a
+//      curve from lane to lane (z: the way on's arm; trafficUp: the way in's
+//      frame where it arrives, for an arm's pipe).
+//   3  an opening into space: out of it, shrinking away (and back in).
+//   4  as 0, in a junction (the U-turn about its middle).
+// The rest hop from roof to roof: parked on a runway (or an empty lot) for
+// a while, up to just under the lanes, across and down onto another.
+const float LANES = 6.0;
+const float LANE_SLOTS = 12.0;
+const float LANE_GAP = WRAP / 24.0;
+const float LANE_FIRST = -6.0;
+const float LANE_R = 0.3;          // off the middle
+const float HOP_R = 0.36;          // where the hoppers cross (pipes.vert's ceiling keeps antennas below)
+const float ARCH = 1.0;            // half a U-turn, in the distance its car would have gone
+const float CROSS = 1.6;           // a junction's crossing, either side of its middle
+const float OUT_FAR = 4.0;         // how far out of an opening a car is followed
+const float LANDERS = 4.0;
+const float HOP = 12.0;            // a hopper's round: parked, up, across, down (192 / HOP of them)
+const float CAR_SCALE = 1.25;
+
+float laneAngle(float k) { return (k + 0.5) * 1.0471976 + 0.25; }
+float lanePhase(float k) { return fract(k * 0.618034 + 0.13) * LANE_GAP; }
+// Pair p's flow (trafficFlow is half a unit a second): 1.5, 2 and 2.5 units a second.
+float pairFlow(float p) { return mod(trafficFlow * (3.0 + p), WRAP); }
+
+vec4 armBAt(float i)
+{
+    return i < 0.5 ? armB0 : i < 1.5 ? armB1 : i < 2.5 ? armB2 : i < 3.5 ? armB3 : armB4;
+}
+
+// Out from a pipe's middle at angle th, in the frame along T from up.
+vec3 laneOut(vec3 T, vec3 up, float th)
+{
+    vec3 N = normalize(up - dot(up, T) * T);
+    return cos(th) * N + sin(th) * cross(T, N);
+}
+
+vec3 lanePoint(float s, float th, out vec3 O)
+{
+    vec3 C, T;
+    centre(s, C, T);
+    O = laneOut(T, refUp, th);
+    return C + LANE_R * O;
+}
+
+vec3 hermite(vec3 p0, vec3 m0, vec3 p1, vec3 m1, float u)
+{
+    float u2 = u * u, u3 = u2 * u;
+    return (2.0 * u3 - 3.0 * u2 + 1.0) * p0 + (u3 - 2.0 * u2 + u) * m0
+         + (-2.0 * u3 + 3.0 * u2) * p1 + (u3 - u2) * m1;
+}
+
+// Where pair p's streams meet, the last time before `want` (or the first after).
+float meetBefore(float p, float want)
+{
+    float c = 0.5 * (lanePhase(2.0 * p) + lanePhase(2.0 * p + 1.0)), h = 0.5 * LANE_GAP;
+    return c + h * floor((want + sOffset - c) / h) - sOffset;
+}
+float meetAfter(float p, float want)
+{
+    float c = 0.5 * (lanePhase(2.0 * p) + lanePhase(2.0 * p + 1.0)), h = 0.5 * LANE_GAP;
+    return c + h * ceil((want + sOffset - c) / h) - sOffset;
+}
+bool turnsB() { return traffic.y < 0.5 || traffic.y > 3.5; }
+float turnB(float p) { return meetBefore(p, traffic.y < 0.5 ? tubeLen - 1.5 : tubeLen - 0.3); }
+float turnA(float p) { return meetAfter(p, 0.8); }
+
+// A stream car at s (going forward or back) in pair p: where, and out
+// from the middle (its roof faces in).
+vec3 streamPath(float s, float p, bool fwd, out vec3 O)
+{
+    float thF = laneAngle(2.0 * p), thB = laneAngle(2.0 * p + 1.0);
+    float th = fwd ? thF : thB;
+    if (fwd && abs(traffic.y - 2.0) < 0.5 && s > tubeLen - CROSS) {
+        // Across the junction, into the way on.
+        float u = clamp((s - (tubeLen - CROSS)) / (2.0 * CROSS), 0.0, 1.0);
+        vec3 O0;
+        vec3 P0 = lanePoint(tubeLen - CROSS, th, O0);
+        vec3 dk = armBAt(traffic.z).xyz;
+        vec3 O1 = laneOut(dk, normalize(refUp - dot(refUp, d1) * d1), th);
+        vec3 P1 = endPos + dk * CROSS + LANE_R * O1;
+        O = normalize(mix(O0, O1, smoothstep(0.0, 1.0, u)));
+        return hermite(P0, d1 * 2.0 * CROSS, P1, dk * 2.0 * CROSS, u);
+    }
+    if (!fwd && abs(traffic.x - 2.0) < 0.5 && s < CROSS) {
+        // Back across the junction, into the way in.
+        float u = clamp((CROSS - s) / (2.0 * CROSS), 0.0, 1.0);
+        vec3 O0;
+        vec3 P0 = lanePoint(CROSS, th, O0);
+        vec3 dIn = -armA0.xyz;
+        vec3 O1 = laneOut(dIn, trafficUp, th);
+        vec3 P1 = -dIn * CROSS + LANE_R * O1;
+        O = normalize(mix(O0, O1, smoothstep(0.0, 1.0, u)));
+        return hermite(P0, -d0 * 2.0 * CROSS, P1, -dIn * 2.0 * CROSS, u);
+    }
+    float u = -1.0, along = s;
+    if (fwd && turnsB()) {
+        float m = turnB(p);
+        if (s > m - ARCH) {
+            u = clamp((s - (m - ARCH)) / (2.0 * ARCH), 0.0, 1.0);
+            along = m - ARCH + 2.0 * ARCH * u * (1.0 - u);
+        }
+    } else if (!fwd && traffic.x < 0.5) {
+        float m = turnA(p);
+        if (s < m + ARCH) {
+            u = clamp((m + ARCH - s) / (2.0 * ARCH), 0.0, 1.0);
+            along = m + ARCH - 2.0 * ARCH * u * (1.0 - u);
+        }
+    }
+    if (u < 0.0) return lanePoint(s, th, O);
+    // The U-turn: round into the other lane, swinging wide.
+    vec3 C, T;
+    centre(along, C, T);
+    vec3 Ofrom = laneOut(T, refUp, fwd ? thF : thB), Oto = laneOut(T, refUp, fwd ? thB : thF);
+    O = normalize(mix(Ofrom, Oto, smoothstep(0.0, 1.0, u)));
+    return C + LANE_R * (1.0 + 0.45 * sin(3.14159265 * u)) * O;
+}
+
+// Is a stream car at s this pipe's to draw?
+bool streamShown(float s, float p, bool fwd)
+{
+    float a = traffic.x, b = traffic.y;
+    float lo, hi;
+    if (fwd) {
+        lo = a < 0.5 ? turnA(p) + ARCH : a < 1.5 ? 0.0 : a < 2.5 ? CROSS : -OUT_FAR;
+        hi = turnsB() ? turnB(p) + ARCH : b < 1.5 ? tubeLen : b < 2.5 ? tubeLen + CROSS : tubeLen + OUT_FAR;
+    } else {
+        lo = a < 0.5 ? turnA(p) - ARCH : a < 1.5 ? 0.0 : a < 2.5 ? -CROSS : -OUT_FAR;
+        hi = turnsB() ? turnB(p) - ARCH : b < 1.5 ? tubeLen : b < 2.5 ? tubeLen - CROSS : tubeLen + OUT_FAR;
+    }
+    return s >= lo && s < hi;
+}
+
+// A hopper's pad on its round c: where along and round, and its height
+// (the car's middle; -1: none found, it waits in the air). The first
+// runway of a few lots along from where it aims, else an empty lot.
+vec3 landerPad(float n, float c)
+{
+    float key = fract(sOffset * 0.0137) * 97.0 + n * 31.0 + c * 1.618;
+    float sT = mix(4.5, max(4.5, tubeLen - 6.5), hash3(vec3(key, n, 411.0)));
+    float row = floor(hash3(vec3(key, n, 412.0)) * 6.0) * 3.0 + (hash3(vec3(key, n, 413.0)) < 0.5 ? 0.0 : 2.0);
+    float lot = BLOCK / CITY_ALONG;
+    float n0 = floor((sT + sOffset) / lot);
+    float h = -1.0, at = n0;
+    for (int i = 0; i < 5; i++) {
+        float nn = n0 + float(i);
+        vec2 cell = vec2(mod(nn, 23.0 * CITY_ALONG), row);
+        float height, cl;
+        bool big;
+        float kind = plan(cell, height, cl, big);
+        if (kind == K_RUNWAY) {
+            h = mix(0.4, 0.44, hash3(vec3(cell, 90.0) + 3.0));
+            at = nn;
+            break;
+        }
+        if (kind == K_NONE && h < 0.0 && !(mod(cell.x, 2.0) > 0.5 && bigAt(cell - vec2(1.0, 0.0)))) {
+            h = 0.31;
+            at = nn;
+        }
+    }
+    return vec3((at + 0.5) * lot - sOffset, (row + 0.5) / CITY_ROUND * 6.2831853, h < 0.0 ? -1.0 : h + 0.026 * CAR_SCALE);
+}
+
+// Hopper n now: where, out from the middle, and which way it faces.
+vec3 landerAt(float n, out vec3 O, out vec3 head)
+{
+    float tau = mod(trafficFlow * 2.0 + n * 3.0 + floor(hash3(vec3(sOffset, n, 414.0)) * 8.0) * 1.5, 192.0);
+    float c = floor(tau / HOP), f = fract(tau / HOP);
+    vec3 Z = landerPad(n, mod(c + 15.0, 16.0)), A = landerPad(n, c), B = landerPad(n, mod(c + 1.0, 16.0));
+    float up = 1.0 - HOP_R;
+    float hA = A.z < 0.0 ? up : A.z, hB = B.z < 0.0 ? up : B.z;
+    float w = smoothstep(0.5, 0.9, f);
+    float da = mod(B.y - A.y + 3.14159265, 6.2831853) - 3.14159265;
+    float s = mix(A.x, B.x, w), a = A.y + da * w;
+    float h = f < 0.7 ? mix(hA, up, smoothstep(0.38, 0.6, f)) : mix(up, hB, smoothstep(0.8, 1.0, f));
+    vec3 T, R;
+    vec3 P = surface(s, a, h, T, R, O);
+    // Facing along its hop; on the pad it turns from the last to the next.
+    vec3 Tz, Rz, Oz, U = -O;
+    vec3 last = surface(A.x, A.y, up, Tz, Rz, Oz) - surface(Z.x, Z.y, up, Tz, Rz, Oz);
+    vec3 next = surface(B.x, B.y, up, Tz, Rz, Oz) - surface(A.x, A.y, up, Tz, Rz, Oz);
+    last -= dot(last, U) * U;
+    next -= dot(next, U) * U;
+    last = dot(last, last) > 1e-6 ? normalize(last) : T;
+    next = dot(next, next) > 1e-6 ? normalize(next) : last;
+    float k = smoothstep(0.08, 0.32, f);
+    head = dot(last, next) > -0.9 ? normalize(mix(last, next, k))
+         : cos(3.14159265 * k) * last + sin(3.14159265 * k) * cross(U, last);
+    return P;
+}
+
+// Box b of a car (kind 0) or truck (1): its middle along, bottom; and its
+// half length, half width, height (along its heading, across, up).
+void carBox(float kind, float b, out vec2 c, out vec3 hw)
+{
+    if (kind < 0.5) {
+        if (b < 0.5)      { c = vec2(0.0, -0.012);    hw = vec3(0.055, 0.026, 0.022); }   // the body
+        else if (b < 1.5) { c = vec2(-0.006, 0.010);  hw = vec3(0.027, 0.019, 0.012); }   // the cabin
+        else              { c = vec2(-0.036, -0.008); hw = vec3(0.015, 0.037, 0.011); }   // the thrusters
+    } else {
+        if (b < 0.5)      { c = vec2(0.058, -0.014);  hw = vec3(0.022, 0.026, 0.032); }   // the cab
+        else if (b < 1.5) { c = vec2(-0.022, -0.016); hw = vec3(0.054, 0.031, 0.046); }   // the load
+        else              { c = vec2(0.0, -0.026);    hw = vec3(0.072, 0.019, 0.010); }   // under it
+    }
+}
+
 void MAIN()
 {
     float layer = NORMAL.x;
@@ -603,6 +826,62 @@ void MAIN()
     float firstBlock = floor(sOffset / BLOCK);
     float s0 = hub ? b * BLOCK : (firstBlock + b) * BLOCK - sOffset;
     float blockIndex = hub ? hubSeed + b : firstBlock + b;
+
+    if (layer > 19.5) {
+        // Traffic (see traffic): NORMAL.y which car, NORMAL.z which of its
+        // boxes; VERTEX its corner and face.
+        vLocal = vec3(0.0); vWorld = vec3(0.0); vNormal = vec3(0.0, 0.0, 1.0);
+        vS = 0.0; vFlowS = 0.0; vTone = 0.0; vLayer = 20.0; vHeight = 1.0;
+        vFace = vec3(0.0); vBox = vec3(0.0); vOwn = -1.0; vPanel = vec4(0.0); vKind = vec2(0.0);
+        POSITION = vec4(0.0, 0.0, 0.0, 1.0);
+        if (hub || hasCity < 0.5) return;
+        float car = slot;
+        vec3 P, O, H;
+        float size = 1.0, kind;
+        if (car < LANES * LANE_SLOTS) {
+            float k = floor(car / LANE_SLOTS), i = car - k * LANE_SLOTS;
+            float p = floor(k / 2.0);
+            bool fwd = mod(k, 2.0) < 0.5;
+            float F = pairFlow(p);
+            float s = mod(lanePhase(k) + (fwd ? F : -F) - sOffset - LANE_FIRST, LANE_GAP) + LANE_FIRST + i * LANE_GAP;
+            if (!streamShown(s, p, fwd)) return;
+            P = streamPath(s, p, fwd, O);
+            float e = fwd ? 0.03 : -0.03;
+            vec3 Oe;
+            H = streamPath(s + e, p, fwd, Oe) - streamPath(s - e, p, fwd, Oe);
+            if (traffic.x > 2.5 && traffic.x < 3.5) size *= smoothstep(-OUT_FAR, 1.5 - OUT_FAR, s);
+            if (traffic.y > 2.5 && traffic.y < 3.5) size *= 1.0 - smoothstep(tubeLen + OUT_FAR - 1.5, tubeLen + OUT_FAR, s);
+            kind = p < 0.5 ? 1.0 : 0.0;
+            vS = s;
+        } else {
+            float n = car - LANES * LANE_SLOTS;
+            if (tubeLen < 12.0) return;
+            P = landerAt(n, O, H);
+            kind = mod(n, 2.0);
+            vS = 0.0;
+        }
+        float camDist = length((INSTANCE_MODEL_MATRIX * vec4(P, 1.0)).xyz - CAMERA_POSITION);
+        if (camDist > 30.0 || size <= 0.0) return;
+        vec3 U = -O;
+        vec3 Fw = H - dot(H, U) * U;
+        Fw = dot(Fw, Fw) > 1e-12 ? normalize(Fw) : normalize(cross(U, vec3(0.3, 0.9, 0.1)));
+        vec3 Sd = cross(U, Fw);
+        vec2 c;
+        vec3 hw, q, nq;
+        carBox(kind, NORMAL.z, c, hw);
+        boxCorner(VERTEX.x, VERTEX.y, q, nq);
+        vec3 lp = vec3(c.x + hw.x * q.x, hw.y * q.y, c.y + hw.z * q.z) * CAR_SCALE * size;
+        vec3 pos = P + Fw * lp.x + Sd * lp.y + U * lp.z;
+        vLocal = pos;
+        vWorld = (INSTANCE_MODEL_MATRIX * vec4(pos, 1.0)).xyz;
+        vNormal = normalize(Fw * nq.x + Sd * nq.y + U * nq.z);
+        vFlowS = vS + sOffset;
+        vTone = hash3(vec3(car, kind, 421.0));
+        vPanel = vec4(q, VERTEX.y);
+        vKind = vec2(kind, NORMAL.z);
+        POSITION = INSTANCE_MODELVIEWPROJECTION_MATRIX * vec4(pos, 1.0);
+        return;
+    }
 
     if (layer > 15.5) {
         // A light cable's support (SUPPORTS to a block): a clamp round the
@@ -779,10 +1058,11 @@ void MAIN()
         bool isLamp = lamp > -0.5;
         if (isLamp) n = lamp < 9.5 ? lamp + 60.0 : 70.0;
         vec3 lampAt = vec3(0.0);
-        // How high antennas may reach: in a pipe the ship keeps to the
-        // middle, but by a junction it cuts the corner, up to 0.25 off it.
+        // How high antennas may reach: under the traffic's lanes round the
+        // middle (and its hoppers, HOP_R), lower by a junction, where the
+        // ship cuts the corner.
         bool byHub = (hubA.w > 0.5 && sAt < 6.5) || (hubB.w > 0.5 && sAt > tubeLen - 6.5);
-        float ceiling = hub ? 0.9 : byHub ? 0.66 : 0.84;
+        float ceiling = hub ? 0.9 : byHub ? 0.56 : 0.6;
 
         vec3 k2 = vec3(cell, 200.0 + n);              // this fitting's own random numbers
         float r1 = hash3(k2 + 0.1), r2 = hash3(k2 + 10.3), r3 = hash3(k2 + 20.7), r4 = hash3(k2 + 31.9);

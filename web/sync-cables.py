@@ -32,12 +32,13 @@ BEGIN = "    // ---- From Scene.qml, by web/sync-cables.py: edit it there, not h
 END = "    // ---- End of Scene.qml's code."
 
 # Bindings and functions web.js has its own way of doing.
-SKIP = re.compile(r"\s*(readonly property (vector4d planetBall|real flow)\b|function basisQuat\b)")
+SKIP = re.compile(r"\s*(readonly property (vector4d planetBall|real (flow|trafficFlow))\b|function basisQuat\b)")
 # Properties the web runner owns, or that have no meaning there.
 NOT_MATERIAL = {"shadingMode", "cullMode", "vertexShader", "fragmentShader", "at"}
 # The meshes web.js knows (its builders), by Scene.qml's ids.
 KNOWN_MESHES = {"grid", "liningBase", "liningSmall", "fineBase", "fineSmall", "ridersBlock", "collarBlock",
-                "cityBlock", "wallFittingsRow", "roofFittingsRow", "stationBlock", "planetMesh"}
+                "cityBlock", "wallFittingsRow", "roofFittingsRow", "stationBlock", "planetMesh",
+                "trafficBlock"}
 
 
 def colour(c):

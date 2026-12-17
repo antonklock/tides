@@ -224,6 +224,39 @@ vec3 pipeAt(float t, vec4 rnd, float angle, float start, float deep, float r, ve
                     - (p.y > -1.0 ? dot(g - o * dot(g, o), g - o * dot(g, o)) / (2.0 * planetRadius * planetRadius) * step(1.5, p.x) : 0.0));
 }
 
+// ---- Traffic between the openings (part 10): out of a city's opening,
+// cars and trucks rise up, cross over the ground on a great circle and
+// drop into another opening; and back, half the routes the other way.
+// UV0.y: which box, three to a car, ROUTE_CARS cars to each of ROUTES routes.
+const float ROUTES = 4.0, ROUTE_CARS = 8.0;
+const float ROUTE_SCALE = 2.2;      // the cars, larger than in the pipes, to show from up here
+
+// Box b of a car (kind 0) or truck (1), as pipes.vert's carBox.
+void carBox(float kind, float b, out vec2 c, out vec3 hw)
+{
+    if (kind < 0.5) {
+        if (b < 0.5)      { c = vec2(0.0, -0.012);    hw = vec3(0.055, 0.026, 0.022); }
+        else if (b < 1.5) { c = vec2(-0.006, 0.010);  hw = vec3(0.027, 0.019, 0.012); }
+        else              { c = vec2(-0.036, -0.008); hw = vec3(0.015, 0.037, 0.011); }
+    } else {
+        if (b < 0.5)      { c = vec2(0.058, -0.014);  hw = vec3(0.022, 0.026, 0.032); }
+        else if (b < 1.5) { c = vec2(-0.022, -0.016); hw = vec3(0.054, 0.031, 0.046); }
+        else              { c = vec2(0.0, -0.026);    hw = vec3(0.072, 0.019, 0.010); }
+    }
+}
+
+// On a route from o to o2 (ang apart, cruising H up, `side` off its
+// middle), at u (0..1): where, and up there.
+vec3 routePoint(vec3 o, vec3 o2, float ang, float H, float side, float u, out vec3 up)
+{
+    float w = smoothstep(0.1, 0.9, u);
+    up = ang > 1e-3 ? normalize(sin((1.0 - w) * ang) * o + sin(w * ang) * o2) : o;
+    float alt = u < 0.5 ? mix(-1.5, H, smoothstep(0.0, 0.14, u)) : mix(-1.5, H, smoothstep(1.0, 0.86, u));
+    vec3 across = normalize(cross(o, o2) + 1e-4 * east);
+    // (Fanned out in the openings, as they come up out of the lanes.)
+    return up * (planetRadius + alt) + across * side;
+}
+
 void MAIN()
 {
     // No planet (Scene.qml draws it so as it starts, to have it ready):
@@ -282,7 +315,50 @@ void MAIN()
         gone = m.w < -0.5;
         vec3 o = m.xyz;
         vec3 e = normalize(cross(o, cross(east, o))), f = cross(o, e);
-        if (UV1.x > 6.5) {
+        if (UV1.x > 9.5) {
+            // Traffic: car `car` of route `route` out of this opening, if
+            // it's a city's, to another (see routePoint).
+            float car = floor(UV0.y / 3.0), b = mod(UV0.y, 3.0);
+            float route = floor(car / ROUTE_CARS), slot = mod(car, ROUTE_CARS);
+            gone = gone || m.w < 1.5 || m.w > 2.5;
+            float others = 0.0;
+            for (int i = 0; i < 12; i++) if (mouth(float(i)).w > -0.5 && abs(float(i) - UV0.x) > 0.5) others += 1.0;
+            float pick = floor(hash3(vec3(UV0.x, route, planetSeed + 31.7)) * others), seen = 0.0;
+            vec3 o2 = o;
+            for (int i = 0; i < 12; i++) {
+                vec4 m2 = mouth(float(i));
+                if (m2.w < -0.5 || abs(float(i) - UV0.x) < 0.5) continue;
+                if (abs(seen - pick) < 0.5) o2 = m2.xyz;
+                seen += 1.0;
+            }
+            gone = gone || others < 0.5;
+            float ang = acos(clamp(dot(o, o2), -1.0, 1.0));
+            float H = mix(2.6, 5.5, hash3(vec3(UV0.x, route, planetSeed + 32.9)));
+            float len = ang * (planetRadius + H) + 2.0 * (H + 1.5);
+            bool back = mod(route, 2.0) > 0.5;
+            float kind = hash3(vec3(UV0.x, car, planetSeed + 33.1)) < 0.3 ? 1.0 : 0.0;
+            float u = fract(slot / ROUTE_CARS + hash3(vec3(UV0.x, route, planetSeed + 34.3))
+                            + fogTime * mix(2.0, 3.0, hash3(vec3(UV0.x, route, 35.0))) / len);
+            if (back) u = 1.0 - u;
+            float side = (back ? 0.32 : -0.32) + 0.12 * (route - 1.5);
+            vec3 U, Ue;
+            vec3 P = routePoint(o, o2, ang, H, side, u, U);
+            vec3 Hd = routePoint(o, o2, ang, H, side, u + 0.002, Ue) - routePoint(o, o2, ang, H, side, u - 0.002, Ue);
+            if (back) Hd = -Hd;
+            Hd -= dot(Hd, U) * U;
+            vec3 toward = (o2 - U * dot(o2, U)) * (back ? -1.0 : 1.0);
+            vec3 Fw = dot(Hd, Hd) > 1e-8 ? normalize(Hd) : normalize(toward + 1e-4 * e);
+            vec3 Sd = cross(U, Fw);
+            vec2 c;
+            vec3 hw;
+            carBox(kind, b, c, hw);
+            vec3 q = vec3(c.x + hw.x * VERTEX.x, hw.y * VERTEX.z, c.y + hw.z * VERTEX.y) * ROUTE_SCALE;
+            p = P + Fw * q.x + Sd * q.y + U * q.z;
+            n = Fw * NORMAL.x + U * NORMAL.y + Sd * NORMAL.z;
+            float face = NORMAL.x > 0.5 ? 1.0 : NORMAL.x < -0.5 ? 0.0 : abs(NORMAL.z) > 0.5 ? 2.0 : 4.0;
+            vShape = vec4(VERTEX.x, VERTEX.z, VERTEX.y, face);
+            vPart = vec3(10.0, hash3(vec3(UV0.x, car, 36.0)), kind + 2.0 * b);
+        } else if (UV1.x > 6.5) {
             // The power line: its cables (7, VERTEX how far along and
             // round) and towers (8, boxes: VERTEX a corner).
             gone = gone || !hasLine(m.w);
