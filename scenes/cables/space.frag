@@ -8,6 +8,7 @@ VARYING vec3 vPos;
 VARYING vec3 vWorld;
 VARYING vec3 vNormal;
 VARYING vec3 vPart;
+VARYING vec4 vShape;
 
 float hash3(vec3 p)
 {
@@ -102,6 +103,97 @@ vec3 stars(vec3 dir, float N, float share, float most, float px)
     return tint * most * (0.12 + 0.88 * pow(r3, 4.0)) * (1.0 - smoothstep(0.55, 1.25, d));
 }
 
+// Which of an opening's sectors pipes come in over (as space.vert's).
+const float SECTORS = 6.0;
+bool pipesIn(float k, float s)
+{
+    if (s < 0.5) return true;
+    if (abs(s - 3.0) < 0.5) return false;
+    return hash3(vec3(k, s, planetSeed + 21.3)) < 0.45;
+}
+
+// What's built round an opening (space.vert's kinds): its own lights, at
+// p on it (vShape), its normal N. px: a pixel's size there; t: the time.
+vec3 builtLights(float kind, vec4 sh, vec3 N, vec3 o, vec3 tint, float px, float t)
+{
+    vec3 warm = vec3(1.0, 0.72, 0.42), cool = vec3(0.55, 0.8, 1.0), red = vec3(1.0, 0.16, 0.06);
+    bool box = vPart.x < 5.5, roof = box && sh.z > 0.5;
+    float dot_ = max(0.004, 0.8 * px);
+    float blink = step(fract(t * 0.8 + fract(kind * 0.37 + sh.w * 0.013)), 0.12);
+    vec3 col = vec3(0.0);
+    if (kind > 20.5 && kind < 21.5 && !roof) {
+        // A building's windows, a few lit.
+        vec2 g = sh.xy / vec2(0.034, 0.05);
+        vec2 f = abs(fract(g) - 0.5);
+        float r = hash3(vec3(floor(g), floor(sh.w) + 3.0));
+        float on = step(r, 0.14) * step(max(f.x * 1.3, f.y), 0.25) * step(0.04, sh.y);
+        // Too small to draw far off: dimmer, spread out.
+        on = mix(on, 0.14 * 0.2 * 0.5 * step(0.04, sh.y), smoothstep(0.008, 0.025, px));
+        col += mix(warm, cool, step(0.6, fract(r * 13.1))) * on * 0.9;
+    } else if (kind > 19.5 && kind < 20.5 && roof) {
+        // A landing bay: lights round its edge, chasing in, and a lit cross.
+        vec2 e = vec2(0.5, 0.4) - abs(sh.xy);
+        float edge = step(min(e.x, e.y), dot_) * step(abs(fract(length(sh.xy) / 0.06) - 0.5), 0.25);
+        float chase = pow(fract(-length(sh.xy) * 2.0 + t * 0.7), 6.0);
+        float cross_ = step(min(abs(sh.x), abs(sh.y)), dot_ * 0.6) * step(max(abs(sh.x), abs(sh.y)), 0.16);
+        col += cool * edge * (0.5 + 3.0 * chase) + warm * cross_ * 0.8;
+    } else if (kind > 9.5 && kind < 10.5 && roof) {
+        // Solar panels: deep blue cells, their frames catching the light.
+        vec2 g = abs(fract(sh.xy / vec2(0.045, 0.054)) - 0.5);
+        float frame = step(0.42, max(g.x, g.y)) * (1.0 - smoothstep(0.003, 0.01, px));
+        col += tint * 0.08 * frame + vec3(0.02, 0.05, 0.16) * 0.25;
+    } else if ((kind > 10.5 && kind < 11.5) || (kind > 1.5 && kind < 2.5)) {
+        // Substations, plant: a lamp or two.
+        col += (kind > 10.5 ? tint : warm) * 1.4 * step(length(sh.xy - vec2(0.0, 0.08)), dot_);
+    } else if (kind > 16.5 && kind < 17.5) {
+        // A power line tower's spike: a red light blinking at its tip.
+        col += red * (0.4 + 7.0 * blink) * step(0.92, sh.z) + tint * 0.05 * (1.0 - sh.z);
+    } else if (kind > 15.5 && kind < 16.5) {
+        // Its arm: the insulators the cables hang from, glowing their light.
+        float z = abs(sh.x), d = min(z, abs(z - 0.26));
+        col += tint * (0.08 + 2.0 * step(d, 0.022) * step(sh.y, 0.012));
+    } else if (kind > 14.5 && kind < 15.5) {
+        // Its legs, caught by the cables' light up top.
+        col += tint * 0.07 * sh.z * sh.z * sh.z;
+    } else if (kind < 0.5 && !roof) {
+        // A shed: lit doors along it.
+        float d = step(abs(fract(sh.x / 0.16) - 0.5), 0.12) * step(sh.y, 0.09);
+        col += warm * 0.7 * d;
+    } else if (kind > 21.5 && kind < 22.5) {
+        // An observatory: its dome's slit open, lit inside; lamps round its foot.
+        float slit = step(abs(mod(sh.x + 0.6, 6.2831853) - 3.14159), 0.09) * step(0.62, sh.z);
+        float ring = step(abs(sh.y - 0.03), dot_) * step(abs(fract(sh.x / 6.2831853 * 20.0) - 0.5), 0.15);
+        col += warm * 0.6 * slit + cool * 1.2 * ring;
+    } else if ((kind > 22.5 && kind < 23.5) || (kind > 13.5 && kind < 14.5) || (kind > 3.5 && kind < 4.5)) {
+        // Masts, pylons, columns: a red light blinking at the tip, and
+        // the columns lamps all the way up.
+        col += red * (0.3 + 6.0 * blink) * step(0.97, sh.z);
+        if (kind < 4.5) col += warm * 1.1 * step(abs(fract(sh.y / 0.22) - 0.5), 0.06) * step(abs(fract(sh.x / 6.2831853 * 4.0) - 0.5), 0.08);
+    } else if (kind > 4.5 && kind < 5.5) {
+        // A flare stack: burning at the top, flickering.
+        float fl = 0.7 + 0.3 * sin(t * 13.0 + sh.w) * sin(t * 7.3);
+        col += vec3(1.0, 0.45, 0.12) * 14.0 * fl * smoothstep(0.93, 0.99, sh.z);
+    } else if (kind > 2.5 && kind < 3.5) {
+        // A tank: lamps round its shoulder.
+        col += warm * 1.2 * step(abs(sh.z - 0.33), 0.012) * step(abs(fract(sh.x / 6.2831853 * 14.0) - 0.5), 0.12);
+    } else if (kind > 11.5 && kind < 12.5) {
+        // A cooling tower: glowing faintly from inside, over its lip, and
+        // red lamps round its top.
+        col += tint * 0.5 * smoothstep(0.92, 1.0, sh.z)
+             + red * 1.5 * step(abs(sh.z - 0.9), 0.008) * step(abs(fract(sh.x / 6.2831853 * 8.0) - 0.5), 0.1);
+    } else if (kind > 12.5 && kind < 13.5) {
+        // A reactor: a band of the cable's light round its drum.
+        col += tint * 2.5 * step(abs(sh.y - 0.15), 0.012);
+    } else if (kind > 23.5) {
+        col += cool * 0.8 * step(0.96, sh.z);
+    }
+    return col;
+}
+
+// What's built round an opening, by its biome: dark steel for energy,
+// deep blue for a city, rust for the pipes' plant.
+vec3 bodyOf(float biome) { return biome > 1.5 ? vec3(0.3, 0.45, 1.0) : biome > 0.5 ? vec3(0.55, 0.65, 0.8) : vec3(1.0, 0.36, 0.22); }
+
 vec3 tintOf(float biome) { return biome < 0.5 ? tint0 : biome < 1.5 ? tint1 : biome < 2.5 ? tint2 : tint3; }
 
 // Down an opening's pipe, from p on the ground in it, looking along dir:
@@ -140,7 +232,7 @@ void MAIN()
     vec3 dir = to / dist;
     vec4 mouths[12] = vec4[12](mouth0, mouth1, mouth2, mouth3, mouth4, mouth5,
                                mouth6, mouth7, mouth8, mouth9, mouth10, mouth11);
-    vec3 col = vec3(0.0);
+    vec3 col = vec3(0.0), hot = vec3(0.0);      // hot: lights that may go past white
     if (isSky > 0.5) {
         float px = length(fwidth(dir)) * 0.7071;
         // More of them in some parts than in others.
@@ -155,9 +247,12 @@ void MAIN()
         float under = 1.0;
         if (dot(N, dir) > 0.0) { N = -N; under = 0.12; }
         // And its light doesn't reach far down inside it.
-        bool pipe = vPart.x > 3.5;
-        if (pipe) under = exp(2.4 * min(length(vPos) - planetRadius, 0.0));
-        else if (vPart.x > 2.5) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
+        bool pipe = vPart.x > 3.5 && vPart.x < 4.5;
+        bool rim = vPart.x > 2.5 && vPart.x < 3.5;
+        bool cable = vPart.x > 6.5 && vPart.x < 7.5;
+        bool built = vPart.x > 4.5 && !cable;
+        if (pipe) under = exp(6.0 * min(length(vPos) - planetRadius, 0.0));
+        else if (rim) under *= mix(0.04, 1.0, smoothstep(-0.35, 0.1, length(vPos) - planetRadius));
         float px = length(fwidth(vPos));
         for (int i = 0; i < 12; i++) {
             vec4 m = mouths[i];
@@ -175,20 +270,39 @@ void MAIN()
             vec3 L = m.xyz * (planetRadius + 1.1) - vPos;
             float d = length(L);
             if (d > 24.0) continue;
+            // (Over the pipes and ducts it's as strong as it is a way out,
+            // not stronger and stronger up to the lip: they go dark there.)
+            bool lipped = pipe || (vPart.x > 1.5 && vPart.x < 2.5);
+            if (lipped) d = max(d, 2.8);
             float fall = 1.0 / (1.0 + 0.5 * d * d + 0.12 * d * d * d * d) * (1.0 - smoothstep(8.0, 24.0, d));
             // Plates, rings of them round the opening, worn unevenly, with
             // dark seams (too fine to draw far off).
-            float shade = vPart.x < 2.5 || pipe ? vPart.y : 0.8;
+            float shade = rim ? 0.8 : built ? 0.4 * vPart.y : vPart.y;
+            // Into the hole it's black: the pipes go dark over its lip.
+            if (lipped) shade *= smoothstep(0.78, 1.7, off);
             vec3 e = normalize(cross(m.xyz, cross(east, m.xyz)));
             float turn = atan(dot(vPos, cross(m.xyz, e)), dot(vPos, e)) / 6.2831853 + 0.5;
             float seamFade = 1.0 - smoothstep(0.02, 0.08, px);
-            if (vPart.x < 0.5) {
+            // The sector it's in, as space.vert's (from e, round towards m x e).
+            float th = atan(dot(vPos, cross(m.xyz, e)), dot(vPos, e));
+            float sector = mod(floor(th / 6.2831853 * SECTORS + SECTORS), SECTORS);
+            bool piped = pipesIn(float(i), sector);
+            if (vPart.x < 0.5 && !piped && off > 1.75) {
+                // Where it's built on, the ground is laid out square with
+                // the sector, in lots.
+                float mid = (sector + 0.5) / SECTORS * 6.2831853;
+                vec3 X = cos(mid) * e + sin(mid) * cross(m.xyz, e), Z = cross(X, m.xyz);
+                vec2 q = vec2(dot(vPos, X), dot(vPos, Z)) / 0.42;
+                float r = hash3(vec3(floor(q), float(i) + 5.0));
+                vec2 edge = (0.5 - abs(fract(q) - 0.5)) * 0.42;
+                shade = mix(0.3, 0.8, r) * mix(1.0, smoothstep(0.008, 0.03, min(edge.x, edge.y)), seamFade);
+            } else if (vPart.x < 0.5) {
                 float ring = floor(off / 0.55), n = floor(6.2831853 * ring * 0.55 / 0.9) + 3.0;
                 vec2 g = vec2(off / 0.55, turn * n);
                 float r = hash3(vec3(ring, floor(g.y), float(i) + 2.0));
                 vec2 edge = (0.5 - abs(fract(g) - 0.5)) * vec2(0.55, 6.2831853 * off / n);
                 shade = mix(0.35, 1.1, r) * mix(1.0, smoothstep(0.008, 0.03, min(edge.x, edge.y)), seamFade);
-            } else if (vPart.x > 2.5 && !pipe) {
+            } else if (rim) {
                 float edge = (0.5 - abs(fract(turn * 12.0) - 0.5)) * 6.2831853 * off / 12.0;
                 shade *= mix(1.0, smoothstep(0.004, 0.015, edge), seamFade);
             }
@@ -199,13 +313,29 @@ void MAIN()
                 shade *= mix(1.0, by < 0.012 ? 0.15 : by < 0.035 ? 1.5 : 1.0, seamFade);
             }
             shade *= under * (0.55 + 0.9 * fogNoise(vPos * 3.1) * fogNoise(vPos * 13.0 + 7.0) * 2.0);
-            col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * (0.05 + max(dot(N, L / d), 0.0))
-                 * (pipe ? vec3(1.0, 0.74, 0.54) : vec3(1.0));
-            if (vPart.x > 2.5 && !pipe && off < 1.75) {
+            col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * (0.05 + max(dot(N, normalize(L)), 0.0))
+                 * (pipe ? vec3(1.0, 0.36, 0.22) : built ? bodyOf(m.w) : vec3(1.0));     // the pipes deep rust, as inside
+            if (rim && off < 1.75 && piped) {
                 // Lamps round its rim.
                 float lamp = step(abs(fract(vPart.y / 6.2831853 * 24.0) - 0.5), 0.07) * step(abs(vPart.z - 1.17), max(0.035, 0.5 * px));
                 col += mix(tintOf(m.w), vec3(1.0), 0.25) * lamp * 1.6 * mouthLight * under;
             }
+        }
+        if (cable) {
+            // A power line's cable: glowing as those inside do, its pulses
+            // running out along it, bright past white.
+            float c = vShape.x, k = floor(vShape.w / 100.0 + 0.001);
+            vec3 tint = mix(vec3(0.149, 0.733, 0.851), vec3(0.161, 0.827, 0.596), fract(sin((c + 7.0 + k) * 12.9898) * 43758.5453));
+            float ph = fract((vPart.z - fogTime * 7.0) / 12.0 + fract(c * 0.381966 + k * 0.17));
+            float pulse = pow(ph, 6.0) * smoothstep(1.0, 0.97, ph);
+            float ndv = abs(dot(N, dir));
+            hot = tint * (0.3 + 0.7 * ndv) * (0.5 + 6.0 * pulse);
+        }
+        if (built) {
+            // Their own lights.
+            float w = vShape.w, k = floor(w / 100.0 + 0.001);
+            vec4 m = mouths[int(k)];
+            col += builtLights(w - 100.0 * k, vShape, N, m.xyz, tintOf(m.w), px, fogTime) * mouthLight;
         }
     }
 
@@ -227,6 +357,6 @@ void MAIN()
         col += tintOf(m.w) * mouthLight * 0.015 * lit / (dot(q, q) - max(mid, 0.0) * mid + 0.8) * smoothstep(0.0, 3.0, up);
     }
 
-    col = volumetricFog(col, dir, dist);
-    FRAGCOLOR = vec4(pow(clamp(col * intro, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    col = volumetricFog(col + hot, dir, dist);
+    FRAGCOLOR = vec4(pow(clamp(col * intro, 0.0, dot(hot, hot) > 0.0 ? 64.0 : 1.0), vec3(1.0 / 2.2)), 1.0);
 }

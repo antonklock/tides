@@ -1134,7 +1134,14 @@ Item {
                                 tubeAt(layer, slot, j, i, fine ? L.fineSides : L.sides, fine ? L.fineRings : scene.liningRings);
                 });
                 if (layers.includes(3))
-                    for (let c = 0; c < 6; c++) tubeAt(3, 0, 0, c, fine ? 14 : 6, fine ? 33 : scene.liningRings);
+                    for (let c = 0; c < 6; c++) {
+                        tubeAt(3, 0, 0, c, fine ? 14 : 6, fine ? 33 : scene.liningRings);
+                        // Its supports (pipes.vert's SUPPORTS): a clamp round it, and a post down to the wall.
+                        for (let k = 0; k < 3; k++) {
+                            tubeAt(16, 0, k, c, fine ? 6 : 4, fine ? 13 : 7);
+                            tubeAt(16, 1, k, c, 4, 2);
+                        }
+                    }
                 positions = pos;
                 normals = nrm;
                 uv0s = uv;
@@ -1495,6 +1502,11 @@ Item {
         readonly property var noHub: ({ pos: [0, 0, 0], seed: 0, at: 0, biome: biomes[0], u: { arms: armUniforms([]) } })
 
         // ----------------------------------------------- the sky and the planet
+        // For a moment as it starts the sky and the planet are drawn though
+        // there's none (to nothing, see space.vert), so they're made ready
+        // then and not on the way out of the first pipe to space.
+        property bool warming: true
+        Timer { interval: 1500; running: true; onTriggered: scene.warming = false }
         readonly property var noPlanet: ({ seed: 0, top: [0, 1, 0], east: [1, 0, 0],
                                            mouths: Array(12).fill(Qt.vector4d(0, 1, 0, -1)) })
         // A biome's light at its openings, linear.
@@ -1565,6 +1577,26 @@ Item {
                                 put(r, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, m, 0, 3);
                         quads(first, 1, 64);
                     }
+                    // Round it, where no pipes come in, what its biome builds
+                    // there (space.vert): twelve boxes to a sector, and four
+                    // lathes.
+                    for (let n = 0; n < 72; n++) box(m, n, 5);
+                    for (let n = 0; n < 24; n++) {
+                        const first = pos.length;
+                        for (let r = 0; r <= 12; r++)
+                            for (let j = 0; j <= 16; j++) put(r / 12, 0, j / 16 * 2 * Math.PI, 0, 1, 0, m, n, 6);
+                        quads(first, 12, 16);
+                    }
+                    // An energy opening's power line (space.vert): three
+                    // cables, ten rings to a span, and four boxes to a
+                    // tower, and its terminal.
+                    for (let n = 0; n < 3; n++) {
+                        const first = pos.length;
+                        for (let r = 0; r <= 90; r++)
+                            for (let j = 0; j <= 4; j++) put(r / 90, 0, j / 4 * 2 * Math.PI, 0, 1, 0, m, n, 7);
+                        quads(first, 90, 4);
+                    }
+                    for (let n = 0; n < 33; n++) box(m, n, 8);
                 }
                 positions = pos;
                 normals = nrm;
@@ -1575,7 +1607,7 @@ Item {
         }
 
         Model {
-            visible: !!scene.planet
+            visible: !!scene.planet || scene.warming
             position: Qt.vector3d(scene.planetBall.x, scene.planetBall.y, scene.planetBall.z)
             geometry: planetMesh
             materials: CustomMaterial {
@@ -1624,7 +1656,7 @@ Item {
             }
         }
         Model {
-            visible: !!scene.planet
+            visible: !!scene.planet || scene.warming
             position: cam.position
             geometry: grid
             materials: CustomMaterial {
@@ -1670,6 +1702,27 @@ Item {
                 property vector4d planet: scene.planetBall
                 property vector3d fogOrigin: { const o = scene.origin; return Qt.vector3d(o[0], o[1], o[2]); }
                 property real intro: scene.intro
+            }
+        }
+
+        // ------------------------------------------------------- the keepers
+        // Qt lets go of a mesh's buffers once nothing has drawn it for a
+        // frame, and uploads it again the next time it's drawn: the planet
+        // (some 18 MB) on every flight, the city's and stations' at every
+        // biome. These draw each mesh every frame to nothing (keep.vert),
+        // so they're all uploaded once, as it starts, and kept.
+        Repeater3D {
+            model: [planetMesh, cityBlock, stationBlock, collarBlock, liningBase, liningSmall,
+                    fineBase, fineSmall, ridersBlock, wallFittingsRow, roofFittingsRow]
+            Model {
+                required property var modelData
+                geometry: modelData
+                instancing: InstanceList { instances: [] }
+                materials: CustomMaterial {
+                    shadingMode: CustomMaterial.Unshaded
+                    vertexShader: Qt.resolvedUrl("keep.vert")
+                    fragmentShader: Qt.resolvedUrl("keep.frag")
+                }
             }
         }
 
