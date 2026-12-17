@@ -347,6 +347,15 @@ function planetMesh() {
                     put(rr, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, k, 0, 3);
             quads(first, 1, 64);
         }
+        // Round it, where no pipes come in, what its biome builds there
+        // (space.vert): twelve boxes to a sector, and four lathes.
+        for (let n = 0; n < 72; n++) box(k, n, 5);
+        for (let n = 0; n < 24; n++) {
+            const first = m.count;
+            for (let r = 0; r <= 12; r++)
+                for (let j = 0; j <= 16; j++) put(r / 12, 0, j / 16 * 2 * Math.PI, 0, 1, 0, k, n, 6);
+            quads(first, 12, 16);
+        }
     }
     return m;
 }
