@@ -422,6 +422,9 @@ void MAIN()
             float lambert = pipe ? (0.002 + 2.6 * pow(max(dot(N, normalize(L)), 0.0), 2.4))
                                    * mix(1.0, 0.1, smoothstep(0.3, 0.85, 0.5 - 0.5 * dot(smoothN, normalize(vPos))))
                                  : 0.05 + max(dot(N, normalize(L)), 0.0);
+            // (The opening the ship dives into is lit far less, mostly its
+            // ground and rim, so what's on them shows against it.)
+            if (i == 1) fall *= pipe || block || built ? 0.75 : 0.3;
             col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * lambert
                  * (pipe ? paint : built ? bodyOf(m.w) : vec3(1.0));     // the pipes deep rust, as inside
             if (pipe) {
@@ -498,7 +501,9 @@ void MAIN()
     // Near the ship it's darker, as in the pipes.
     if (isSky < 0.5) col *= mix(0.22, 1.0, smoothstep(1.0, 9.0, dist));
 
-    // A haze of light over each opening.
+    // A haze of light over each opening: faint over the one the ship dives
+    // into (mouth 1), so what's round it isn't washed out as it closes in,
+    // and stronger over the rest, to pick them out over the ground.
     vec3 C = CAMERA_POSITION - planet.xyz;
     float up = length(C) - planetRadius;
     for (int i = 0; i < 12; i++) {
@@ -510,7 +515,8 @@ void MAIN()
         float lit = (atan((dist - mid) / h) + atan(mid / h)) / h;
         // (Not while the ship's still in the pipe, nor from behind it.)
         lit *= smoothstep(0.0, 0.7, mid / max(length(q), 1e-3));
-        col += tintOf(m.w) * mouthLight * 0.015 * lit / (dot(q, q) - max(mid, 0.0) * mid + 0.8) * smoothstep(0.0, 3.0, up);
+        float haze = i == 1 ? 0.15 : 1.4;
+        col += tintOf(m.w) * mouthLight * 0.015 * haze * lit / (dot(q, q) - max(mid, 0.0) * mid + 0.8) * smoothstep(0.0, 3.0, up);
     }
 
     col = volumetricFog(col + hot, dir, dist) * mix(sink, 1.0, inPipe);
