@@ -37,8 +37,9 @@ const LOW = QUALITY === "low";
 // ------------------------------------------------------------ the tweaks
 // Root's, as in Scene.qml. The View3D's are in create(), with its code.
 const glow = 0.6, grain = 0.12, grainSize = 1.6, grainColour = 0.25;
-const cockpitZoom = 1.22, cockpitDrop = 0.06, cockpitShift = 0.06, cockpitTilt = 3.0,
-      cockpitSpring = 3.0, windowCentre = 0.30, viewAngle = 55;
+const cockpitZoom = 1.22, cockpitDrop = 0.06, cockpitShift = 0.14, cockpitTilt = 5.0,
+      cockpitSpring = 2.4, cockpitDamping = 0.45, cockpitBob = 0.006, cockpitShake = 0.0012,
+      cockpitReach = 0.06, windowCentre = 0.30, viewAngle = 55;
 const drop = Math.min(cockpitDrop, (cockpitZoom - 1) / 2 - 0.05);
 
 // The meshes' sizes.
@@ -1310,8 +1311,13 @@ export default function create(ctx) {
 
     // The cockpit has weight: it drifts the way the ship turns (up as it
     // pitches up, right as it yaws right, tilting with its roll), as if the
-    // view lagged the ship a little, and settles back on a spring. Its
-    // offsets go to the Image over the view, in screen heights and degrees.
+    // view lagged the ship a little, on a soft spring that overshoots and
+    // swings back before it settles (cockpitDamping). On top it bobs
+    // slowly and the engines rumble, so it's never quite still. It goes
+    // no further than cockpitReach (and 3 degrees), easing into it, and
+    // up and tilted together no more than the room above the image's top
+    // edge (see drop), so its edges never show. Its offsets go to the Image over the
+    // view, in screen heights and degrees.
     let cockpitX = 0;
     let cockpitY = 0;
     let cockpitRot = 0;
@@ -1326,15 +1332,28 @@ export default function create(ctx) {
                       cockpitTilt * dot(dU, right) / dt];     // roll
         }
         c.time = time; c.F = F; c.up = up;
-        // Critically damped spring towards the target.
-        const k = cockpitSpring;
+        // A spring towards the target, a little under-damped.
+        const k = cockpitSpring, z = cockpitDamping;
         for (let i = 0; i < 3; i++) {
-            c.v[i] += dt * (k * k * (target[i] - c.x[i]) - 2 * k * c.v[i]);
+            c.v[i] += dt * (k * k * (target[i] - c.x[i]) - 2 * z * k * c.v[i]);
             c.x[i] += dt * c.v[i];
         }
-        cockpitX = c.x[0];
-        cockpitY = c.x[1];
-        cockpitRot = c.x[2];
+        // The bob (slow, uneven) and the rumble (quick, faint).
+        const t = time + seed * 3.7;
+        const wave = (a, b, c3) => Math.sin(a * t) * 0.5 + Math.sin(b * t + 1.3) * 0.3 + Math.sin(c3 * t + 4.1) * 0.2;
+        const bob = cockpitBob, shake = cockpitShake;
+        const bx = bob * 0.7 * wave(0.41, 0.97, 1.63) + shake * wave(41.0, 57.0, 73.0);
+        const by = bob * wave(0.53, 1.21, 2.07) + shake * wave(47.0, 61.0, 83.0);
+        const br = bob * 40.0 * wave(0.37, 0.83, 1.49) + shake * 60.0 * wave(43.0, 67.0, 79.0);
+        // Softly up to its reach.
+        const soft = (v, m) => m * Math.tanh(v / m);
+        cockpitRot = soft(c.x[2] + br, 3.0);
+        cockpitX = soft(c.x[0] + bx, cockpitReach);
+        // (Tilted, a top corner comes down about half a screen width times
+        // the angle: up to 2.4 wide, that's at most 1.2 screen heights.)
+        const room = Math.max(0.005, 0.048 - 1.2 * Math.abs(cockpitRot) * Math.PI / 180);
+        const y = c.x[1] + by;
+        cockpitY = y < 0 ? soft(y, Math.min(room, cockpitReach)) : soft(y, cockpitReach);
     }
 
     // ------------------------------------------------- the pulses' light
