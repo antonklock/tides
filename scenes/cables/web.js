@@ -348,7 +348,7 @@ function planetMesh() {
     for (let i = -20; i < 20; i++)
         for (let j = -20; j < 20; j++) box(i, j, 1);
     for (let k = 0; k < 12; k++) {
-        for (let n = 0; n < 18; n++) box(k, n, 2);
+        for (let n = 0; n < 36; n++) box(k, n, 2);
         const sides = k < 2 ? 12 : 5, rings = k < 2 ? 72 : 30, count = k < 2 ? 58 : 34;
         for (let n = 0; n < count; n++) {
             const first = m.count;
@@ -357,15 +357,19 @@ function planetMesh() {
                     put(r / rings, 0, j / sides * 2 * Math.PI, 0, 1, 0, k, n, 4, count);
             quads(first, rings, sides);
         }
-        const rim = [[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]];
-        for (let r = 0; r < rim.length - 1; r++) {
-            const [r0, h0] = rim[r], [r1, h1] = rim[r + 1], l = Math.hypot(r1 - r0, h1 - h0);
-            const first = m.count;
-            for (const [rr, h] of [rim[r], rim[r + 1]])
-                for (let j = 0; j <= 64; j++)
-                    put(rr, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, k, 0, 3);
-            quads(first, 1, 64);
-        }
+        // The rim, the collar over its lip and the bead on that (as Scene.qml's).
+        for (const rim of [[[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]],
+                           [[1.12, 0.2], [0.50, -0.12], [0.50, 0.40], [0.57, 0.52], [1.03, 0.52],
+                            [1.12, 0.43], [1.12, 0.2]],
+                           [[0.74, 0.51], [0.74, 0.58], [0.78, 0.61], [0.84, 0.61], [0.88, 0.58], [0.88, 0.51]]])
+            for (let r = 0; r < rim.length - 1; r++) {
+                const [r0, h0] = rim[r], [r1, h1] = rim[r + 1], l = Math.hypot(r1 - r0, h1 - h0);
+                const first = m.count;
+                for (const [rr, h] of [rim[r], rim[r + 1]])
+                    for (let j = 0; j <= 64; j++)
+                        put(rr, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, k, 0, 3);
+                quads(first, 1, 64);
+            }
         // Round it, where no pipes come in, what its biome builds there
         // (space.vert): twelve boxes to a sector, and four lathes.
         for (let n = 0; n < 72; n++) box(k, n, 5);

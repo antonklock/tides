@@ -483,15 +483,26 @@ void MAIN()
             // A block by an opening, set square to it.
             float r0 = hash3(vec3(UV0, planetSeed + 6.1)), r1 = hash3(vec3(UV0, planetSeed + 7.9));
             float r2 = hash3(vec3(UV0, planetSeed + 9.3));
-            float t = (UV0.y + 0.6 * r0) / 18.0 * 6.2831853;
+            // (36 of them: a duct every sixth, the rest smaller blocks, two
+            // to a place.)
+            float t = (UV0.y + 0.6 * r0) / 36.0 * 6.2831853;
             gone = gone || !pipesIn(UV0.x, mod(floor(t / 6.2831853 * SECTORS), SECTORS));
             vec3 X = cos(t) * e + sin(t) * f, Z = cross(X, o);
-            bool rib = mod(UV0.y, 3.0) < 0.5;     // a duct running out from the rim
-            float far = rib ? 2.6 : mix(1.9, 4.6, r1);
-            vec3 size = rib ? vec3(1.2, 0.16 + 0.1 * r2, 0.09) : vec3(mix(0.1, 0.4, r2), mix(0.1, 0.7, r0 * r0), mix(0.08, 0.35, r1));
+            bool rib = mod(UV0.y, 6.0) < 0.5;     // a duct running out from the rim
+            float far = rib ? 2.6 : mix(1.85, 4.4, r1);
+            vec3 size = rib ? vec3(1.2, 0.16 + 0.1 * r2, 0.09)
+                            : vec3(mix(0.06, 0.24, r2), mix(0.06, 0.42, r0 * r0), mix(0.05, 0.2, r1));
             p = o * (planetRadius - 0.1 + (size.y + 0.1) * VERTEX.y) + X * (far + size.x * VERTEX.x) + Z * size.z * VERTEX.z;
             n = X * NORMAL.x + o * NORMAL.y + Z * NORMAL.z;
             vPart.y = mix(0.25, 1.5, r2);
+            // Across its face and up it (from the ground), or across its roof;
+            // w: 1 on the roof, 2 for a duct; and its size.
+            bool roof = NORMAL.y > 0.5;
+            float up_ = (size.y + 0.1) * VERTEX.y - 0.1;
+            vShape = vec4(roof ? size.x * VERTEX.x : abs(NORMAL.x) > 0.5 ? size.z * VERTEX.z : size.x * VERTEX.x,
+                          roof ? size.z * VERTEX.z : up_,
+                          size.y, (roof ? 1.0 : 0.0) + (rib ? 2.0 : 0.0));
+            vPart.z = r0 * 7.0 + r1 * 3.0;
         } else {
             // Its rim: VERTEX its radius, height and how far round.
             vec3 X = cos(VERTEX.z) * e + sin(VERTEX.z) * f;

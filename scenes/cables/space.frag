@@ -286,6 +286,38 @@ vec3 downPipe(vec3 p, vec3 dir, vec4 m)
                        * (1.0 - clear) * smoothstep(fogGlowNear, fogGlowFar, far);
 }
 
+// A block by an opening (space.vert's part 2): not a plain box but plated,
+// with a dark line at each floor, seams between panels of different
+// shades, here and there a door or vent at its foot, its base shut in and
+// dark and its top edge catching the light; a roof of hatches. A duct
+// (w >= 2) is ribbed along its length. Grimy all over. px: a pixel's size.
+float blockDetail(vec4 sh, float tone, float px)
+{
+    float fine = 1.0 - smoothstep(0.006, 0.02, px);
+    float k = 0.4 + 1.2 * fogNoise(vPos * 9.0 + 3.0) * fogNoise(vPos * 23.0);       // grime
+    bool roof = mod(sh.w, 2.0) > 0.5, duct = sh.w > 1.5;
+    if (duct) {
+        float rib = 0.5 - abs(fract(sh.x / 0.09) - 0.5);
+        k *= mix(1.0, rib < 0.08 ? 1.45 : rib < 0.12 ? 0.35 : 1.0, fine);
+        return k;
+    }
+    if (roof) {
+        vec2 g = sh.xy / 0.05, c = floor(g), e = 0.5 - abs(fract(g) - 0.5);
+        float hatch = hash3(vec3(c, tone * 13.0)) < 0.25 ? 0.45 : mix(0.8, 1.1, hash3(vec3(c, tone * 13.0 + 1.0)));
+        return k * 0.8 * mix(1.0, hatch * smoothstep(0.03, 0.09, min(e.x, e.y)), fine);
+    }
+    float up = sh.y, tall = sh.z;
+    float panel = floor(sh.x / 0.05 + 50.0), level = floor(up / 0.06);
+    float r = hash3(vec3(panel, level, tone * 7.0));
+    float seam = 0.5 - abs(fract(sh.x / 0.05) - 0.5), floorLine = 0.5 - abs(fract(up / 0.06) - 0.5);
+    float face = mix(0.4, 1.3, r) * mix(0.2, 1.0, smoothstep(0.02, 0.08, seam)) * mix(0.15, 1.0, smoothstep(0.04, 0.12, floorLine));
+    if (level < 0.5 && r < 0.18) face *= 0.25;                              // a door or vent
+    k *= mix(1.0, face, fine);
+    k *= mix(0.15, 1.0, smoothstep(-0.05, max(tall, 0.1), up));            // shut in towards its foot
+    k *= 1.0 + 0.6 * smoothstep(tall - 0.02, tall, up);                      // its top edge lit
+    return k;
+}
+
 void MAIN()
 {
     vec3 to = vWorld - CAMERA_POSITION;
@@ -323,6 +355,8 @@ void MAIN()
         float px = length(fwidth(vPos));
         vec3 smoothN = N;
         vec3 paint = pipe ? pipeGrime(N, px) : vec3(1.0);
+        bool block = vPart.x > 1.5 && vPart.x < 2.5;
+        float blockK = block ? blockDetail(vShape, vPart.z, px) : 1.0;
         for (int i = 0; i < 12; i++) {
             vec4 m = mouths[i];
             if (m.w < -0.5) continue;
@@ -347,6 +381,7 @@ void MAIN()
             // Plates, rings of them round the opening, worn unevenly, with
             // dark seams (too fine to draw far off).
             float shade = rim ? 0.8 : built ? 0.4 * vPart.y : vPart.y;
+            if (block) shade *= blockK;
             // Into the hole it's black: the pipes go dark over its lip.
             if (lipped) shade *= smoothstep(0.78, 1.7, off);
             vec3 e = normalize(cross(m.xyz, cross(east, m.xyz)));
@@ -378,20 +413,25 @@ void MAIN()
             if (pipe) {
                 // Lengths of different shades, joined by flanges.
                 float at = vPart.z / 0.62, part = floor(at), by = (0.5 - abs(fract(at) - 0.5)) * 0.62;
-                shade *= mix(0.5, 1.3, hash3(vec3(part, vPart.y * 91.0, 4.0)));
+                shade *= mix(0.2, 1.6, hash3(vec3(part, vPart.y * 91.0, 4.0)));
                 shade *= mix(1.0, by < 0.012 ? 0.15 : by < 0.035 ? 1.5 : 1.0, seamFade);
             }
             shade *= under * (0.55 + 0.9 * fogNoise(vPos * 3.1) * fogNoise(vPos * 13.0 + 7.0) * 2.0);
-            col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * (0.05 + max(dot(N, normalize(L)), 0.0))
+            // (The pipes in hard light: black where it doesn't reach, and
+            // their undersides shut in against the ground and each other.)
+            float lambert = pipe ? (0.002 + 2.6 * pow(max(dot(N, normalize(L)), 0.0), 2.4))
+                                   * mix(1.0, 0.1, smoothstep(0.3, 0.85, 0.5 - 0.5 * dot(smoothN, normalize(vPos))))
+                                 : 0.05 + max(dot(N, normalize(L)), 0.0);
+            col += tintOf(m.w) * mouthLight * 0.20 * fall * shade * lambert
                  * (pipe ? paint : built ? bodyOf(m.w) : vec3(1.0));     // the pipes deep rust, as inside
             if (pipe) {
                 // And a dark red sheen on their edges, toward the light.
                 // And a glint off the clean metal, which shows its relief.
                 vec3 Ln = normalize(L);
                 float fres = pow(1.0 - abs(dot(N, dir)), 5.0);
-                float glint = pow(max(dot(reflect(dir, N), Ln), 0.0), 20.0);
+                float glint = pow(max(dot(reflect(dir, N), Ln), 0.0), 28.0);
                 col += tintOf(m.w) * mouthLight * fall * under * max(dot(N, Ln), 0.0) * vec3(1.0, 0.56, 0.43)
-                     * (0.08 * fres + 0.35 * glint * clamp(paint.r, 0.0, 1.0));
+                     * (0.08 * fres + 2.0 * glint * clamp(paint.r, 0.0, 1.0));
             }
             if (rim && off < 1.75 && piped) {
                 // Lamps round its rim.

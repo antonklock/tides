@@ -1676,7 +1676,7 @@ Item {
                 for (let i = -20; i < 20; i++)
                     for (let j = -20; j < 20; j++) box(i, j, 1);
                 for (let m = 0; m < 12; m++) {
-                    for (let n = 0; n < 18; n++) box(m, n, 2);
+                    for (let n = 0; n < 36; n++) box(m, n, 2);
                     // Pipes coming in over the ground, over the rim and down
                     // inside: smoother at the two openings the ship uses.
                     const sides = m < 2 ? 12 : 5, rings = m < 2 ? 72 : 30, count = m < 2 ? 58 : 34;
@@ -1687,17 +1687,22 @@ Item {
                                 put(k / rings, 0, j / sides * 2 * Math.PI, 0, 1, 0, m, n, 4, count);
                         quads(first, rings, sides);
                     }
-                    // The rim, from inside the pipe out to the ground: each
-                    // facet [radius, height] to the next.
-                    const rim = [[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]];
-                    for (let k = 0; k < rim.length - 1; k++) {
-                        const [r0, h0] = rim[k], [r1, h1] = rim[k + 1], l = Math.hypot(r1 - r0, h1 - h0);
-                        const first = pos.length;
-                        for (const [r, h] of [rim[k], rim[k + 1]])
-                            for (let j = 0; j <= 64; j++)
-                                put(r, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, m, 0, 3);
-                        quads(first, 1, 64);
-                    }
+                    // The rim, from inside the pipe out to the ground, and
+                    // over it a collar round the lip the pipes go in under,
+                    // with a bead along its top: each facet [radius, height]
+                    // to the next (outward, the solid on the right).
+                    for (const rim of [[[0.70, -0.5], [0.70, 0.10], [0.95, 0.26], [1.35, 0.26], [1.75, -0.1]],
+                                       [[1.12, 0.2], [0.50, -0.12], [0.50, 0.40], [0.57, 0.52], [1.03, 0.52],
+                                        [1.12, 0.43], [1.12, 0.2]],
+                                       [[0.74, 0.51], [0.74, 0.58], [0.78, 0.61], [0.84, 0.61], [0.88, 0.58], [0.88, 0.51]]])
+                        for (let k = 0; k < rim.length - 1; k++) {
+                            const [r0, h0] = rim[k], [r1, h1] = rim[k + 1], l = Math.hypot(r1 - r0, h1 - h0);
+                            const first = pos.length;
+                            for (const [r, h] of [rim[k], rim[k + 1]])
+                                for (let j = 0; j <= 64; j++)
+                                    put(r, h, j / 64 * 2 * Math.PI, -(h1 - h0) / l, (r1 - r0) / l, 0, m, 0, 3);
+                            quads(first, 1, 64);
+                        }
                     // Round it, where no pipes come in, what its biome builds
                     // there (space.vert): twelve boxes to a sector, and four
                     // lathes.
