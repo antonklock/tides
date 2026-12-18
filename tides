@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tides: procedural GPU scenes for the desktop, run with Quickshell.
 #
-#   tides preview [scene]      live preview window (hot reload, R, [ ])
+#   tides preview [scene]      live preview window (hot reload)
 #   tides splash [scene]       login splash; fades out on `tides done`
 #   tides background [scene]   animated wallpaper, stays up
 #   tides reload background [scene]

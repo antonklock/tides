@@ -9,9 +9,9 @@
 // with a render() draws the whole scene itself (cables), with the helpers in
 // `context` below.
 //
-// Click or R: new random values + replay the intro. [ and ]: previous / next
-// scene. F or a double click: full screen. The scene is in the address
-// (#ravine). Served from localhost, a saved shader is reloaded within a second.
+// No controls: the scene is in the address (#ravine), with new random values
+// on every load. Served from localhost, a saved shader is reloaded within a
+// second.
 
 // scenes.json: the scenes in order; "script" when it has a web.js.
 const LIST = await (await fetch("scenes.json")).json();
@@ -26,7 +26,6 @@ const STILL = { seed: PARAMS.get("seed"), t: PARAMS.get("t") };
 
 const canvas = document.getElementById("view");
 const overlay = document.getElementById("overlay");
-const hint = document.getElementById("hint");
 const errorBox = document.getElementById("error");
 
 const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
@@ -217,19 +216,6 @@ async function load(name) {
     if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
 }
 
-function reroll() {
-    if (!current) return;
-    current.scene.roll();
-    if (STILL.seed !== null) current.scene.values.seed = +STILL.seed;
-    current.introStart = performance.now();
-}
-
-function step(delta) {
-    const i = Math.max(0, SCENES.indexOf(current ? current.name : SCENES[0]));
-    load(SCENES[(i + delta + SCENES.length) % SCENES.length]).catch(showError);
-    flashHint();
-}
-
 function showError(e) {
     setError("load", e.message || String(e));
 }
@@ -293,52 +279,13 @@ function frame(now) {
     else if (c.prog) draw2D(c.prog, v);
 }
 
-// Scene name and keys, shown for a few seconds after a switch.
-let hintTimer = 0;
-function flashHint() {
-    const name = current ? current.name : "";
-    const touch = matchMedia("(pointer: coarse)").matches;
-    hint.textContent = touch
-        ? "tap new roll   ·   swipe switch scene"
-        : `${name}   ·   R new roll   ·   [ ] switch scene   ·   F full screen`;
-    hint.className = "shown";
-    clearTimeout(hintTimer);
-    hintTimer = setTimeout(() => { hint.className = "fading"; }, 2700);
-}
-
-function toggleFullScreen() {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else document.documentElement.requestFullscreen?.().catch(() => {});
-}
-
-addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === "r" || e.key === "R") reroll();
-    else if (e.key === "]") step(1);
-    else if (e.key === "[") step(-1);
-    else if (e.key === "f" || e.key === "F") toggleFullScreen();
-    else return;
-    e.preventDefault();
-});
-
-// Pointer: hovering for scenes that react to it, click for a new roll, and
-// on touch screens a sideways swipe to switch scenes.
-let down = null;
+// Hovering, for scenes that react to it (planet-ring's callout).
 canvas.addEventListener("pointermove", (e) => {
     if (e.pointerType === "mouse" && current && current.scene.pointer) current.scene.pointer(e.clientX, e.clientY);
 });
 canvas.addEventListener("pointerleave", () => {
     if (current && current.scene.pointer) current.scene.pointer(-1, -1);
 });
-canvas.addEventListener("pointerdown", (e) => { down = { x: e.clientX, y: e.clientY }; });
-canvas.addEventListener("pointerup", (e) => {
-    if (!down) return;
-    const dx = e.clientX - down.x, dy = e.clientY - down.y;
-    down = null;
-    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) step(dx < 0 ? 1 : -1);
-    else if (Math.hypot(dx, dy) < 10) reroll();
-});
-canvas.addEventListener("dblclick", toggleFullScreen);
 
 addEventListener("hashchange", () => {
     const name = location.hash.slice(1);
@@ -347,5 +294,4 @@ addEventListener("hashchange", () => {
 
 const first = location.hash.slice(1);
 await load(SCENES.includes(first) ? first : SCENES[0]).catch(showError);
-flashHint();
 requestAnimationFrame(frame);

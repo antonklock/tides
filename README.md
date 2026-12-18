@@ -31,8 +31,8 @@ The default scene is `planet-ring`.
 - Saving a scene's `scene.frag` recompiles it and swaps it in without closing
   the window. Compile errors show in red at the top until the next good save.
 - Edits to the QML files reload in place too.
-- **Click** or **R**: new random values and replay the intro.
-- **[** and **]**: previous / next scene.
+- No controls: it plays the scene it was started with, with new random
+  values each launch.
 - **Hover** a planet-ring satellite for a box about a real spacecraft that
   went to Saturn. This works on the wallpaper too, over empty desktop.
 
@@ -50,9 +50,8 @@ python play.py [scene]     # default planet-ring
 python play.py --list
 ```
 
-The keys are the preview's (click or **R**, **[** and **]**), plus **F**,
-**F11** or a double click for full screen and **Esc** to leave it or quit.
-Saving a scene's shader recompiles it and swaps it in, with compile errors
+It has no controls, like the preview: it plays the scene it was started
+with. Saving a scene's shader recompiles it and swaps it in, with compile errors
 shown in red; edits to QML files need a restart. `Player.qml` is the window.
 The other modes (splash, wallpaper, screensaver, login and lock screens)
 need Quickshell and stay Linux-only.
@@ -93,9 +92,8 @@ Serve the repository root (the page reads `../scenes/`) and open `web/`:
 python3 -m http.server 8000     # then http://localhost:8000/web/
 ```
 
-The keys are the preview's (click or **R**, **[** and **]**), plus **F** or a
-double click for full screen; on a touch screen, tap for a new roll and
-swipe sideways to switch. The scene is in the address (`web/#ravine`), and
+It has no controls: the scene is in the address (`web/#ravine`), with new
+random values on every load, and
 `?seed=123&t=40` holds a still frame, for comparing with Qt. Served from
 localhost, a saved shader is reloaded within a second, with compile errors
 in red. The scenes are listed in `web/scenes.json`, with `"script": true`
@@ -204,7 +202,7 @@ play.py          plays the scenes without Quickshell (Windows, macOS)
 Player.qml       play.py's window
 web/             the scenes in a browser (WebGL 2); sync-cables.py
                  brings cables' web.js in step with its Scene.qml
-shell.qml        runner: windows, modes, hot reload, keys
+shell.qml        runner: windows, modes, hot reload
 SceneView.qml    loads a scene and drives its time, intro and shader reloads
 SceneClock.qml   the clock both of these run scenes on
 Saver.qml        the screensaver: fade to black, scene, wake on input
@@ -237,7 +235,7 @@ login screen's.
 
 To add a scene-specific uniform, declare it in the shader's uniform block and
 as a property with the same name in `Scene.qml`. Random values go in that
-file's `roll()`, which runs on every launch and on every R in the preview.
+file's `roll()`, which runs on every launch.
 
 Scenes are self-contained: `Scene.qml` imports only `QtQuick`. (Quickshell
 doesn't resolve imports of other folders in this repo from a file loaded by

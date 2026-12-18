@@ -3,8 +3,7 @@
 //   TIDES_SCENE  folder name under scenes/
 //
 // preview     a normal window. Recompiles and reloads the scene's shader on
-//             save. Click or R: new random values + replay the intro.
-//             [ and ]: previous / next scene.
+//             save. No controls: the scene is the one it was started with.
 // splash      full screen on every monitor, above the wallpaper and below
 //             windows. Fades out on `tides done` (or after 20 s).
 // background  like splash but stays up: an animated wallpaper.
@@ -20,7 +19,6 @@
 // lock-preview  the lock screen in a normal window, with pretend unlocks.
 
 import QtQuick
-import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
@@ -154,26 +152,6 @@ ShellRoot {
 
             property string error: ""
 
-            // Step through the scenes/ folders in name order.
-            function step(delta) {
-                const n = scenes.count;
-                if (n === 0) return;
-                let i = 0;
-                for (let k = 0; k < n; k++)
-                    if (scenes.get(k, "fileName") === root.scene) i = k;
-                root.scene = scenes.get((i + delta + n) % n, "fileName");
-                win.error = "";
-                hint.flash();
-            }
-
-            FolderListModel {
-                id: scenes
-                folder: Qt.resolvedUrl("scenes")
-                showFiles: false
-                showDirs: true
-                sortField: FolderListModel.Name
-            }
-
             // Qt Quick 3D scenes (ribbons) list their shader files in
             // `shaderFiles`; Quick3D compiles them itself, so a save only
             // needs a new revision for it to load them again.
@@ -225,45 +203,15 @@ ShellRoot {
                 anchors.fill: parent
                 focus: true
                 name: root.scene
-
-                Keys.onPressed: (event) => {
-                    if (event.key === Qt.Key_R) loader.reroll();
-                    else if (event.key === Qt.Key_BracketRight) win.step(1);
-                    else if (event.key === Qt.Key_BracketLeft) win.step(-1);
-                    else return;
-                    event.accepted = true;
-                }
             }
 
+            // Hovering, for scenes that react to it.
             MouseArea {
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: loader.reroll()
+                acceptedButtons: Qt.NoButton
                 onPositionChanged: (mouse) => loader.pointAt(mouse.x, mouse.y)
                 onExited: loader.pointAt(-1, -1)
-            }
-
-            // Scene name and keys, shown for a few seconds after a switch.
-            Text {
-                id: hint
-                anchors { left: parent.left; bottom: parent.bottom; margins: 14 }
-                text: root.scene + "   ·   R new roll   ·   [ ] switch scene"
-                color: "#8a9199"
-                font.family: "monospace"
-                font.pixelSize: 12
-                opacity: 0
-
-                function flash() {
-                    fade.restart();
-                }
-
-                SequentialAnimation {
-                    id: fade
-                    running: true
-                    NumberAnimation { target: hint; property: "opacity"; to: 1; duration: 200 }
-                    PauseAnimation { duration: 2500 }
-                    NumberAnimation { target: hint; property: "opacity"; to: 0; duration: 800 }
-                }
             }
 
             // Compile errors, shown until the next good save.
